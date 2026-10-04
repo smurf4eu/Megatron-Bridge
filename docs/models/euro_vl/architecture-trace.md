@@ -122,7 +122,19 @@ Measured on cc12m only (uniform samples; video decode is bimodal and would swamp
 
 Deeper gradient accumulation fixes the 4-node gap entirely and most of the 8-node one, so a small
 global batch — not the code — caused the earlier apparent loss. TFLOP/s per GPU 351 / 287 / 319 at
-GBS=256 (the counter is **LLM-only**; the vision tower is not in it). Beyond 8 nodes is unmeasured.
+GBS=256. Beyond 8 nodes is unmeasured.
+
+An earlier revision of this file said the TFLOP/s counter is "LLM-only". **That was wrong.**
+The vision path is wired end to end: `vlm_step.py:462` accumulates `_flops_vision_patches`
+from `image_grid_thw`/`video_grid_thw`, `train_utils.py:1117` passes it as `num_vision_patches`,
+and `flop_utils.vit_flops` reads `cfg.model.vision_config`, which the recipe sets
+(`euro_vl.py:505`, `MoonViTConfig()`). MoonViT **is** counted.
+
+The counter is nonetheless biased **optimistic**, for three separate reasons:
+`flop_utils.py:676` divides patches by the number of *packs* rather than images, inflating the
+quadratic ViT attention term on multi-image and video packs; the LLM attention term uses the
+padded 8192 length while THD packing makes attention block-diagonal over `cu_seqlens`; and
+`vlm_step.py:452` bills the pad tokens as real work. Treat reported TFLOP/s as an upper bound.
 
 ## Data loader: the energon worker-split bug (found 2026-10-03)
 

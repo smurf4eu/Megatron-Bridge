@@ -220,18 +220,25 @@ class MoonViTVideoProcessor(MoonViTImageProcessor):
     @staticmethod
     def _decode_at_times(container, stream, times: list[float]) -> list[Optional[Image.Image]]:
         """For each target time, keyframe-seek and decode forward to the first frame at/after it."""
+        # Hold the av.VideoFrame while scanning and convert ONLY the frame we keep. Converting
+        # inside the loop cost a full-resolution YUV->RGB swscale pass plus a PIL object for every
+        # frame the decoder walked past: measured 3,965-7,450 frames scanned per clip to keep 64
+        # (~110:1), i.e. ~99% of the conversions were discarded. Same picking rule, same output
+        # (verified bit-identical over 12 datasets), 6.1x faster decode -- and the worst clips,
+        # which set the straggler tail, improve most (ego4d_nlq 32.4s -> 5.3s).
         frames: list[Optional[Image.Image]] = []
-        last: Optional[Image.Image] = None
+        last = None
         for t in times:
             container.seek(int(t / stream.time_base), stream=stream, backward=True, any_frame=False)
-            picked: Optional[Image.Image] = None
+            picked = None
             for frame in container.decode(stream):
-                last = frame.to_image().convert("RGB")
+                last = frame
                 if frame.time is not None and frame.time >= t - 1e-3:
-                    picked = last
+                    picked = frame
                     break
             # Guarantee exactly n frames: if the seek overshot the end, reuse the last frame.
-            frames.append(picked if picked is not None else last)
+            chosen = picked if picked is not None else last
+            frames.append(chosen.to_image().convert("RGB") if chosen is not None else None)
         return frames
 
     @staticmethod

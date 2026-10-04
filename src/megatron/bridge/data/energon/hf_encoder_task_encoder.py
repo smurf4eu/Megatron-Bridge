@@ -40,6 +40,9 @@ from megatron.bridge.data.energon.task_encoder_utils import (
 from megatron.bridge.training.utils.visual_inputs import GenericVisualInputs
 
 
+logger = logging.getLogger(__name__)
+
+
 @dataclass
 class HFEncoderTaskSample:
     """Encoded sample for a generic HF-encoder VLM."""
@@ -355,7 +358,7 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
         if self.skip_on_truncation and len(input_ids_np) > max_len:
             kept_answer_tokens = self._kept_final_answer_tokens(final_answer_span, max_len)
             if self.min_answer_tokens_after_trim is None or kept_answer_tokens < self.min_answer_tokens_after_trim:
-                logging.warning(
+                logger.warning(
                     "Skipping sample %s: pre-truncation length %d exceeds seq_length=%d; "
                     "truncating would risk cutting off the answer.",
                     sample.__key__,
@@ -363,7 +366,7 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
                     max_len,
                 )
                 raise SkipSample()
-            logging.info(
+            logger.debug(
                 "Trimming final answer of sample %s: length %d -> %d, keeping %d answer tokens.",
                 sample.__key__,
                 len(input_ids_np),
@@ -399,7 +402,7 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
                             loss_mask_np[s:e] = 0.0
 
                     if num_complete_images < num_images:
-                        logging.warning(
+                        logger.warning(
                             "Truncation to seq_length=%d removed %d of %d images whose "
                             "token blocks did not fit. Consider increasing seq_length.",
                             max_len,
@@ -457,7 +460,7 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
         """Pad and collate a list of encoded samples into a batch."""
         max_seq_len = max(s.input_ids.size(0) for s in samples)
         if max_seq_len > self.seq_length:
-            logging.warning(f"Max batch seq_len {max_seq_len} exceeds seq_length {self.seq_length}")
+            logger.warning(f"Max batch seq_len {max_seq_len} exceeds seq_length {self.seq_length}")
 
         pad_id = self._pad_token_id
         batch_size = len(samples)

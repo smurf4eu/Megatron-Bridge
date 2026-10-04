@@ -30,12 +30,11 @@ mkdir -p logs/qwen3_sft_full
 RECIPE="${RECIPE:-qwen3_euro_vl_2b_sft_config}"
 TRAIN_ITERS="${TRAIN_ITERS:-18615}"      # 1 epoch of the full mixture (156.2B tokens / 8.39M per iter)
 GBS="${GBS:-1024}"
-# ~3.7 h apart at the measured ~6-7 s/iter on 64 nodes -> 9 checkpoints, 0.26 TB,
-# and 3 saves inside each 11 h chain link (the QoS wall is 12 h).
-# Each link also saves unconditionally when exit_duration_in_mins fires
-# (train.py: save_checkpoint_and_time before exit), so this only bounds loss
-# from an UNEXPECTED crash inside a link, not the hand-off between links.
-SAVE_INTERVAL="${SAVE_INTERVAL:-2000}"
+# ~1.7 h apart at the measured ~12.6 s/iter -> 37 checkpoints, 1.07 TB. Deliberately tighter
+# than the steady-state optimum: run 2175069 died at iteration ~1100 with save_interval=2000
+# and lost 4 h of 64-node compute because no checkpoint had been written yet. Raise it again
+# once a few links have completed cleanly.
+SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-1000}"
 EVAL_ITERS="${EVAL_ITERS:-32}"
 NUM_WORKERS="${NUM_WORKERS:-8}"

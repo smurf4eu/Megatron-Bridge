@@ -44,10 +44,6 @@ PACK_BUF="${PACK_BUF:-256}"
 EXIT_MINS="${EXIT_MINS:-660}"            # 11 h of a 12 h job
 SAVE_DIR="${SAVE_DIR:-/e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_mix}"
 RUN_NAME="${RUN_NAME:-qwen3-sft-full-mix}"
-# MCore straggler timers: logs MnDRtt/MxDRtt (min/max get_batch time + the owning rank)
-# next to MnRtt/MxRtt per log_interval. The timer is already wired at vlm_step.py:436 but
-# is a no-op unless cfg.straggler is set. Costs a few small all-reduces per log interval.
-LOG_STRAGGLER="${LOG_STRAGGLER:-true}"
 
 CHAIN="${CHAIN:-1}"
 # Slurm runs a SPOOLED COPY of this file, so $0 is not a usable path for resubmission.
@@ -86,10 +82,9 @@ srun --gpu-bind=none ./apptainer.sh \
         checkpoint.save="$SAVE_DIR" \
         checkpoint.load="$SAVE_DIR" \
         checkpoint.save_interval="$SAVE_INTERVAL" \
+        checkpoint.async_save=true \
         validation.eval_interval="$EVAL_INTERVAL" \
-        validation.eval_iters="$EVAL_ITERS" \
-        straggler.log_straggler="$LOG_STRAGGLER" \
-        straggler.straggler_minmax_count=8
+        validation.eval_iters="$EVAL_ITERS"
 
 RC=$?
 END_ITER=$( [ -f "$TRACKER" ] && cat "$TRACKER" || echo 0 )

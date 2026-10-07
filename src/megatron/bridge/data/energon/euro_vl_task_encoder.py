@@ -677,7 +677,29 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         videos_pil = _videos_to_pil(sample.videos) if sample.videos else None
         self._structure_media_placeholders(turns, images_pil is not None, videos_pil is not None)
         prompt_text = self.processor.apply_chat_template(turns, tokenize=False)
-        proc_output = self._run_processor(prompt_text, images_pil, videos_pil, getattr(sample, "video_metadata", None))
+        # Image preprocessing gets the same SkipSample treatment as video decode above, and for
+        # the same reason: an exception here leaves this rank unable to produce a batch while the
+        # other ranks sit in the next collective until the NCCL watchdog fires. That is exactly
+        # how one 9045x118 table image (mmtab_table_instruct) killed 64-node job 2200744 at
+        # iteration ~510 -- 255 healthy ranks died on a 600 s timeout for one bad sample. The
+        # per-dimension bug behind that specific image is fixed in
+        # MoonViTImageProcessor.rescale, but ONE bad sample must never be able to take down a
+        # multi-node run, so the whole call is guarded.
+        try:
+            proc_output = self._run_processor(
+                prompt_text, images_pil, videos_pil, getattr(sample, "video_metadata", None)
+            )
+        except SkipSample:
+            raise
+        except Exception as exc:
+            logging.warning(
+                "Skipping sample %s: media preprocessing failed (%s: %s). Image sizes: %s",
+                key,
+                type(exc).__name__,
+                exc,
+                [im.size for im in images_pil] if images_pil else None,
+            )
+            raise SkipSample() from exc
         input_ids = proc_output["input_ids"]
         input_ids = (input_ids[0] if input_ids.dim() == 2 else input_ids).to(torch.long)
         seq_len = int(input_ids.shape[0])

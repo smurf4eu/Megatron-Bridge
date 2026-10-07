@@ -48,6 +48,11 @@ OPENAI_DATASET_MEAN = (0.48145466, 0.4578275, 0.40821073)
 OPENAI_DATASET_STD = (0.26862954, 0.26130258, 0.27577711)
 
 
+# Side length of MoonViT's 2-D rope table (Rope2DPosEmb(dim, 512, 512) in
+# modeling_moonvit.py). A patch grid must stay strictly under this on BOTH axes.
+MAX_GRID = 512
+
+
 class MoonViTImageProcessor(BaseImageProcessor):
     """Resizes images/video frames to MoonViT's patch grid and returns per-image grid dims."""
 
@@ -80,9 +85,42 @@ class MoonViTImageProcessor(BaseImageProcessor):
         _, h, w = image.shape
         patch_size = self.patch_size
 
+        # Two INDEPENDENT caps apply, and scaling for area alone does not satisfy the second:
+        #   * area       -- total patches <= in_token_limit (the per-image token budget)
+        #   * per-side   -- each side < MAX_GRID patches (the Rope2DPosEmb(dim, 512, 512) table)
+        # An extreme aspect ratio can satisfy the area cap and still blow the per-side cap: a
+        # 9045x118 table image scales to 575x7 = 4025 patches, inside the 4096 budget but past
+        # the 512-patch side limit, so the guard below raised "Exceed pos emb". That exception
+        # left one rank unable to produce a batch and the other 255 ranks died on the NCCL
+        # watchdog -- it killed 64-node job 2200744 at iteration ~510. Scale by whichever
+        # constraint binds harder so both hold.
+        scale = 1.0
         if (w // patch_size) * (h // patch_size) > self.in_token_limit:
             scale = math.sqrt(self.in_token_limit / ((w // patch_size) * (h // patch_size)))
-            new_w, new_h = int(w * scale), int(h * scale)
+        # The alignment step below changes each side again, so the per-side budget has to be
+        # expressed in PRE-alignment pixels, and the two alignment modes round opposite ways:
+        #   * pad_input=False crops each side DOWN to a multiple of patch_size, which can only
+        #     shrink the grid, so (MAX_GRID - 1) * patch_size is already safe.
+        #   * pad_input=True (what qwen3_euro_vl_2b_hf actually ships) pads each side UP to a
+        #     multiple of merge_kernel * patch_size. A side of 511 * 14 = 7154 px then pads to
+        #     7168 px = exactly 512 patches and trips the guard anyway, so under padding the
+        #     budget must additionally be rounded DOWN to that multiple (7140 px = 510 patches).
+        max_side_px = (MAX_GRID - 1) * patch_size
+        if self.pad_input:
+            max_side_h = max_side_px - max_side_px % (merge_kernel_size[0] * patch_size)
+            max_side_w = max_side_px - max_side_px % (merge_kernel_size[1] * patch_size)
+        else:
+            max_side_h = max_side_w = max_side_px
+        if w * scale > max_side_w:
+            scale = min(scale, max_side_w / w)
+        if h * scale > max_side_h:
+            scale = min(scale, max_side_h / h)
+        if scale < 1.0:
+            # max(1, ...): a very thin side can round to 0 px under an aggressive scale (a
+            # 39583x5 image scales to 7140x0), and TF.resize raises RuntimeError on a zero
+            # dimension. Clamping keeps the degenerate case a (tiny) image instead of an
+            # exception in a dataloader worker.
+            new_w, new_h = max(1, int(w * scale)), max(1, int(h * scale))
             image = TF.resize(image, [new_h, new_w], interpolation=TF.InterpolationMode.BICUBIC, antialias=True)
         if self.pad_input:
             _, new_h, new_w = image.shape
@@ -100,8 +138,12 @@ class MoonViTImageProcessor(BaseImageProcessor):
             image = TF.center_crop(image, [new_h, new_w])
 
         _, h, w = image.shape
-        if w // patch_size >= 512 or h // patch_size >= 512:
-            raise ValueError("Exceed pos emb")
+        if w // patch_size >= MAX_GRID or h // patch_size >= MAX_GRID:
+            # Unreachable via the scaling above; kept as a hard invariant on the rope table.
+            raise ValueError(
+                f"Exceed pos emb: grid {h // patch_size}x{w // patch_size} has a side >= {MAX_GRID} "
+                f"(rope table is {MAX_GRID}x{MAX_GRID}); source image was {h}x{w} px"
+            )
 
         return image
 

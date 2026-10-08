@@ -28,7 +28,11 @@ ENV_ARGS=(
     --env OMP_NUM_THREADS=1
     --env TORCH_NCCL_AVOID_RECORD_STREAMS=1
     --env NCCL_NVLS_ENABLE=0
-    --env CUDA_DEVICE_MAX_CONNECTIONS=1
+    # 1 serializes kernel launches, which is required for TP/CP correctness but blocks
+    # DP comm/compute overlap. run_plugins.py:642-658 picks 1 only when tp_size>1 or
+    # cp_size>1; this run is TP=CP=1, so 8 is the repo's own rule. Default stays 1 --
+    # export CUDA_DEVICE_MAX_CONNECTIONS=8 to A/B it.
+    --env "CUDA_DEVICE_MAX_CONNECTIONS=${CUDA_DEVICE_MAX_CONNECTIONS:-1}"
     --env NCCL_GRAPH_REGISTER=0
     # PyTorch expandable_segments (above) uses the CUDA VMM/cuMem APIs; NCCL >=2.19 also uses
     # cuMem by default and the two contend over the VMM address space, so multi-GPU collectives
@@ -87,3 +91,6 @@ fi
 # dataset.packing_buffer_size=256 model.cross_entropy_fusion_impl=te
 
 #  uv run --no-sync python -m torch.distributed.run --nproc_per_node=4 scripts/training/run_recipe.py --recipe qwen3_euro_vl_pa_sft_config --step_func vlm_step logger.log_interval=5 train.micro_batch_size=1 dataset.num_workers=12 checkpoint.save_interval=15 dataset.packing_buffer_size=60 train.global_batch_size=128
+
+# Test-time debug
+# uv run --no-sync scripts/training/run_recipe.py --recipe euro_vl_2b_sft_config --step_func vlm_step logger.log_interval=1 train.micro_batch_size=1 train.global_batch_size=1 train.train_iters=20 dataset.mixture_file=/e/scratch/e-ext-2025e01-100/EuroVL-Data/energon-data/mixture_video.yaml dataset.num_workers=2 dataset.packing_buffer_size=8 model.message_tree_attention=true checkpoint.save=/e/scratch/e-ext-2025e01-100/viveiros1/tmp_tree_debug  model.freeze_language_model=true model.freeze_vision_model=true

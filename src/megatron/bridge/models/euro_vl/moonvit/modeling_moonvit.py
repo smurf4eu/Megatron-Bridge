@@ -213,13 +213,24 @@ class Learnable2DInterpPosEmb(nn.Module):
             Tensor of shape ``[N_total, dim]`` — same as ``x`` with positional
             embeddings added in-place via residual addition.
         """
-        pos_embs = []
-        # import pdb; pdb.set_trace()
-        for shape in grid_hws.tolist():
-            if shape == self.weight.shape[:-1]:
-                pos_embs.append(self.weight.flatten(end_dim=1))
+        # Interpolate once per DISTINCT grid shape, not once per image. A packed video
+        # sample is ~64 frames that all share one shape, so the loop below used to run the
+        # same bicubic interpolation of the 64x64xdim table 64 times and throw 63 away.
+        # F.interpolate is linear in its input, so this is an algebraic identity, not an
+        # approximation, and the FORWARD is bit-identical. The GRADIENT is NOT bit-identical:
+        # the original ran one interpolate-backward per image and summed the results, this
+        # sums the incoming grads first and runs one backward. Same value, different
+        # floating-point summation order -- measured at a few ULP in every dtype (fp64
+        # 6.7e-16, fp32 4.3e-07, bf16 2.4e-02 relative). See
+        # sanity_check/perf/verify_dedup_exact.py.
+        shapes = [tuple(s) for s in grid_hws.tolist()]
+        table_shape = tuple(self.weight.shape[:-1])
+        cache: dict[tuple[int, int], torch.Tensor] = {}
+        for shape in dict.fromkeys(shapes):
+            if shape == table_shape:
+                cache[shape] = self.weight.flatten(end_dim=1)
             else:
-                pos_embs.append(
+                cache[shape] = (
                     F.interpolate(
                         self.weight.permute((2, 0, 1)).unsqueeze(0),
                         size=shape,
@@ -229,7 +240,7 @@ class Learnable2DInterpPosEmb(nn.Module):
                     .permute((1, 2, 0))
                     .flatten(end_dim=1)
                 )
-        out = x + torch.cat(pos_embs)
+        out = x + torch.cat([cache[shape] for shape in shapes])
         return out
 
 
@@ -346,10 +357,13 @@ class Rope2DPosEmb(nn.Module):
             self.max_height,
             self.max_width,
         )
-        freqs_cis = torch.cat(
-            [self.freqs_cis[:h, :w].reshape(-1, self.dim // 2) for h, w in shapes],
-            dim=0,
-        )
+        # Slice once per DISTINCT shape (same motivation as Learnable2DInterpPosEmb above:
+        # a video pack repeats one shape ~64 times). self.freqs_cis is a constant buffer
+        # with no grad, so reusing a slice is unconditionally safe.
+        cache: dict[tuple[int, int], torch.Tensor] = {}
+        for h, w in dict.fromkeys(tuple(s) for s in shapes):
+            cache[(h, w)] = self.freqs_cis[:h, :w].reshape(-1, self.dim // 2)
+        freqs_cis = torch.cat([cache[(h, w)] for h, w in shapes], dim=0)
         return freqs_cis
 
 

@@ -31,6 +31,22 @@ class EnergonProvider(DatasetProvider):
     micro_batch_size: int
     global_batch_size: int
     num_workers: int_repr
+    # Workers for the VALIDATION loader. None inherits num_workers, which is what shipped and
+    # what killed 64-node jobs 2175069 and 2219442: energon forces persistent_workers=True
+    # (savable_loader.py:685 and :1157, inside `if num_workers > 0`), so the first eval forks a
+    # SECOND set of num_workers processes that then live for the rest of the run, on top of the
+    # training workers. At 8 workers and 4 ranks/node that is 64 worker processes per node, each
+    # filling its own packing_buffer_size of encoded samples, and the kernel OOM killer took the
+    # largest process on 9 (resp. 64) nodes.
+    #
+    # 0 is the only setting that removes the permanent cost rather than shrinking it: it skips
+    # energon's `num_workers > 0` branch entirely, so there are no validation worker processes
+    # and nothing to persist. Validation then loads in the training process -- measured at
+    # roughly 2x the eval wall time (113 s -> ~230 s for 32 eval iters at 4 micro-batches/rank),
+    # which is ~3% of a 1000-iteration eval_interval and is repaid several times over by
+    # lowering eval_iters. Job 2242091 died with num_val_workers=2 still resident: 40 loader
+    # processes per node holding 524 GiB, 7.1 GiB free, SIGBUS on /dev/shm.
+    num_val_workers: int | None = None
     dataloader_type: str = "external"
     task_encoder: Optional[Any] = None
     # Enable batch-level online sequence packing (vlm_step in-batch packer).
@@ -39,6 +55,12 @@ class EnergonProvider(DatasetProvider):
     # packs each training sequence up to seq_length (task encoder must implement the
     # select_samples_to_pack / pack_selected_samples hooks). None disables.
     packing_buffer_size: Optional[int] = None
+    # Packing buffer for the VALIDATION split; None inherits packing_buffer_size. With
+    # num_val_workers=0 the validation buffer lives in the training process rather than in its
+    # own workers, so it is charged against the same RSS that holds the model -- keep it well
+    # below the training value. Validation only needs enough buffered samples to pack
+    # eval_iters batches, not the training loader's packing quality.
+    val_packing_buffer_size: Optional[int] = None
     # Max samples loaded from a tar shard at once (energon); None loads the whole shard.
     max_samples_per_sequence: Optional[int] = None
     # Empty by default -> no behavior change. Used e.g. to set ``auto_decode=False``
@@ -73,7 +95,9 @@ class EnergonProvider(DatasetProvider):
             micro_batch_size=self.micro_batch_size,
             global_batch_size=self.global_batch_size,
             num_workers=self.num_workers,
+            num_val_workers=self.num_val_workers,
             packing_buffer_size=self.packing_buffer_size,
+            val_packing_buffer_size=self.val_packing_buffer_size,
             max_samples_per_sequence=self.max_samples_per_sequence,
             pg_collection=context.pg_collection,
             **self.energon_dataset_kwargs,

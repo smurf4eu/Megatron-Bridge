@@ -69,6 +69,7 @@ class EnergonMultiModalDataModule:
         task_encoder: Optional[Any] = None,
         decoder_seq_length: Optional[int] = None,
         packing_buffer_size: Optional[int] = None,
+        val_packing_buffer_size: Optional[int] = None,
         validation_task_encoder: Optional[Any] = None,
         pg_collection: Optional[ProcessGroupCollection] = None,
         **kwargs,
@@ -84,6 +85,9 @@ class EnergonMultiModalDataModule:
         micro_batch_size (int, optional): The batch size for training and validation. Defaults to 1.
         num_workers (int, optional): Number of workers for data loading. Defaults to 1.
         num_val_workers (int, optional): Number of workers for validation data loading. Defaults to num_workers.
+        Set to 0 to load validation in the main process: energon hardcodes ``persistent_workers=True``
+        whenever ``num_workers > 0``, so any positive value forks a second worker set at the first
+        eval that then lives for the rest of the run.
         pin_memory (bool, optional): Whether to pin memory in the DataLoader. Defaults to True.
         multimodal_sample_config (MultiModalSampleConfig, optional): Configuration object for multimodal samples.
         Defaults to MultiModalSampleConfig().
@@ -94,6 +98,9 @@ class EnergonMultiModalDataModule:
         If not provided, a default (MultimodalTaskEncoder) encoder will be created. Defaults to None.
         decoder_seq_length (int, optional): The max sequence length for the decoder. Used in encoder-decoder models
         packing_buffer_size (int, optional): Size of the packing buffer for batched samples. Defaults to None.
+        val_packing_buffer_size (int, optional): Packing buffer for the VALIDATION split. Defaults to None,
+        which inherits packing_buffer_size. Worth setting lower than the training value when
+        num_val_workers=0, because the buffer then lives in the training process itself.
         validation_task_encoder (MultiModalTaskEncoder, optional): Encoder responsible for encoding
         and batching samples for validation. Defaults to None and will be the same as task_encoder.
         pg_collection (ProcessGroupCollection, optional): Process group collection for distributed training.
@@ -120,7 +127,14 @@ class EnergonMultiModalDataModule:
         self.val_dataloader_object = None
         self.packing_buffer_size = packing_buffer_size
         self.validation_task_encoder = validation_task_encoder or self.task_encoder
-        self.num_val_workers = num_val_workers or self.num_workers
+        # `is not None`, not `or`: 0 is a meaningful value here and the only way to stop energon
+        # forking a permanent second worker set at the first eval (it hardcodes
+        # persistent_workers=True whenever num_workers > 0). `or` silently turned 0 into
+        # num_workers, which is how 64-node job 2242091 still ran 40 loader processes per node.
+        self.num_val_workers = num_val_workers if num_val_workers is not None else self.num_workers
+        self.val_packing_buffer_size = (
+            val_packing_buffer_size if val_packing_buffer_size is not None else packing_buffer_size
+        )
         self.pg_collection = pg_collection
         self.kwargs = kwargs
 
@@ -184,15 +198,17 @@ class EnergonMultiModalDataModule:
 
         if split == "train":
             task_encoder = self.task_encoder
+            packing_buffer_size = self.packing_buffer_size
         else:
             task_encoder = self.validation_task_encoder
+            packing_buffer_size = self.val_packing_buffer_size
 
         _dataset = get_train_dataset(
             self.path,
             batch_size=self.micro_batch_size,
             task_encoder=task_encoder,
             worker_config=worker_config,
-            packing_buffer_size=self.packing_buffer_size,
+            packing_buffer_size=packing_buffer_size,
             split_part=split,
             shuffle_buffer_size=self.shuffle_buffer_size,
             max_samples_per_sequence=self.max_samples_per_sequence,

@@ -308,6 +308,9 @@ class EuroVLEnergonProvider(EnergonProvider):
                 self.packing_buffer_size = 256
         else:
             self.packing_buffer_size = None
+            # Must follow packing_buffer_size, or turning packing off would leave validation
+            # packed while training is not -- two different sample shapes from one toggle.
+            self.val_packing_buffer_size = None
 
         blend = self._resolve_blend(self._discover_datasets())
         total = sum(eff for *_, eff in blend)

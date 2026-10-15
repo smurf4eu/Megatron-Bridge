@@ -52,6 +52,24 @@ OPENAI_DATASET_STD = (0.26862954, 0.26130258, 0.27577711)
 # modeling_moonvit.py). A patch grid must stay strictly under this on BOTH axes.
 MAX_GRID = 512
 
+# Above this many source pixels, box-reduce in uint8 BEFORE converting to float32.
+#
+# _preprocess converts to a tensor first and downscales second (see its docstring), so a
+# 159 Mpx image becomes a 1.91 GB float32 CHW tensor plus bicubic/antialias intermediates
+# -- roughly 4 GB transient -- only to be resized down to <=in_token_limit patches
+# (~0.8 Mpx). That is what killed 64-node jobs 2175069 and 2219442: a deterministic cluster
+# of 92-159 Mpx images arrives together, and with 8 train + 8 validation workers per rank
+# resident the kernel OOM killer took the largest process on 9 (resp. 64) nodes.
+#
+# The value is PIL's own DecompressionBombWarning limit -- the same line the crash logs
+# warned on -- chosen because it sits clear above the largest images in the document-heavy
+# datasets (mmtab tops out near 43 Mpx), so nothing that trains today changes.
+MAX_DECODE_PIXELS = 89_478_485
+
+# Keep this many times the final patch-grid AREA after the box reduction, so the bicubic
+# +antialias resize that follows still supersamples rather than point-samples.
+PRESCALE_HEADROOM = 4
+
 
 class MoonViTImageProcessor(BaseImageProcessor):
     """Resizes images/video frames to MoonViT's patch grid and returns per-image grid dims."""
@@ -76,13 +94,25 @@ class MoonViTImageProcessor(BaseImageProcessor):
         self.image_std = image_std
         self.merge_kernel_size = merge_kernel_size
 
-    def rescale(self, image: torch.Tensor, merge_kernel_size: list[int, int] = [2, 2]) -> torch.Tensor:
-        """Downscale to fit ``in_token_limit`` patches, then align to the patch/merge grid.
+    def scaled_size(self, h: int, w: int, merge_kernel_size: list[int, int] = [2, 2]) -> tuple[int, int]:
+        """Pre-alignment ``(h, w)`` that ``rescale`` resizes to, as pure arithmetic.
 
-        Operates on a ``[C, H, W]`` tensor (torchvision bicubic), not PIL — see the module
-        docstring for why this replaced the reference's PIL path.
+        Split out of ``rescale`` so the target can be computed from an image's ORIGINAL
+        dimensions and handed back in. ``prescale_oversized`` shrinks the source before the
+        float32 conversion, and the integer floor divisions below do not commute with that
+        shrink: an 11148x10372 image yields a 66x61 patch grid directly but 66x62 via a
+        box-reduced intermediate, which would emit more vision features than the token count
+        predicted for the prompt and misalign ``masked_scatter``. Pinning the target to the
+        original dimensions makes the reduction provably invisible to the output.
+
+        Args:
+            h: Source height in pixels.
+            w: Source width in pixels.
+            merge_kernel_size: MoonViT's ``[merge_h, merge_w]`` patch-merge kernel.
+
+        Returns:
+            The ``(height, width)`` to resize to, or ``(h, w)`` when no downscale applies.
         """
-        _, h, w = image.shape
         patch_size = self.patch_size
 
         # Two INDEPENDENT caps apply, and scaling for area alone does not satisfy the second:
@@ -115,12 +145,40 @@ class MoonViTImageProcessor(BaseImageProcessor):
             scale = min(scale, max_side_w / w)
         if h * scale > max_side_h:
             scale = min(scale, max_side_h / h)
-        if scale < 1.0:
-            # max(1, ...): a very thin side can round to 0 px under an aggressive scale (a
-            # 39583x5 image scales to 7140x0), and TF.resize raises RuntimeError on a zero
-            # dimension. Clamping keeps the degenerate case a (tiny) image instead of an
-            # exception in a dataloader worker.
-            new_w, new_h = max(1, int(w * scale)), max(1, int(h * scale))
+        if scale >= 1.0:
+            return h, w
+        # max(1, ...): a very thin side can round to 0 px under an aggressive scale (a
+        # 39583x5 image scales to 7140x0), and TF.resize raises RuntimeError on a zero
+        # dimension. Clamping keeps the degenerate case a (tiny) image instead of an
+        # exception in a dataloader worker.
+        return max(1, int(h * scale)), max(1, int(w * scale))
+
+    def rescale(
+        self,
+        image: torch.Tensor,
+        merge_kernel_size: list[int, int] = [2, 2],
+        target_size: tuple[int, int] | None = None,
+    ) -> torch.Tensor:
+        """Downscale to fit ``in_token_limit`` patches, then align to the patch/merge grid.
+
+        Operates on a ``[C, H, W]`` tensor (torchvision bicubic), not PIL — see the module
+        docstring for why this replaced the reference's PIL path.
+
+        Args:
+            image: ``[C, H, W]`` image tensor.
+            merge_kernel_size: MoonViT's ``[merge_h, merge_w]`` patch-merge kernel.
+            target_size: Pre-alignment ``(height, width)`` to resize to, overriding the one
+                derived from ``image``. Callers that shrank the source first pass the size
+                computed from the original dimensions so the output grid is unaffected;
+                leaving it ``None`` reproduces the previous behaviour exactly.
+
+        Returns:
+            The resized and grid-aligned image tensor.
+        """
+        _, h, w = image.shape
+        patch_size = self.patch_size
+        new_h, new_w = target_size if target_size is not None else self.scaled_size(h, w, merge_kernel_size)
+        if (new_h, new_w) != (h, w):
             image = TF.resize(image, [new_h, new_w], interpolation=TF.InterpolationMode.BICUBIC, antialias=True)
         if self.pad_input:
             _, new_h, new_w = image.shape
@@ -147,6 +205,39 @@ class MoonViTImageProcessor(BaseImageProcessor):
 
         return image
 
+    def prescale_oversized(self, image: ImageInput) -> ImageInput:
+        """Box-reduce a pathologically large PIL image in uint8, before the float32 conversion.
+
+        A no-op for anything at or below ``MAX_DECODE_PIXELS`` and for non-PIL inputs, so
+        every image that trains today takes the identical code path and produces identical
+        pixels. Oversized images are reduced by the largest integer factor that still leaves
+        ``PRESCALE_HEADROOM`` times the final grid area, then flow through the unchanged
+        resize below; two-stage downscaling of a ~200x reduction is if anything better
+        conditioned than one bicubic step.
+
+        Args:
+            image: The image about to be preprocessed. Only ``PIL.Image.Image`` is acted on.
+
+        Returns:
+            The reduced image, or ``image`` unchanged when no reduction applies.
+        """
+        if not isinstance(image, Image.Image):
+            return image
+        w, h = image.size
+        if w * h <= MAX_DECODE_PIXELS:
+            return image
+        # Area the resize is heading for anyway: in_token_limit patches of patch_size px.
+        # The per-side rope cap can only shrink it further, so this is an upper bound.
+        target_area = self.in_token_limit * self.patch_size * self.patch_size
+        factor = int(math.sqrt((w * h) / (PRESCALE_HEADROOM * target_area)))
+        # Never let a side collapse: a reduce that takes a thin image below one merged patch
+        # would destroy it outright rather than merely shrink it.
+        min_side_px = 2 * self.patch_size * max(self.merge_kernel_size)
+        factor = min(factor, min(w, h) // min_side_px)
+        if factor < 2:
+            return image
+        return image.reduce(factor)
+
     def to_tensor(self, image: Image.Image) -> torch.Tensor:
         return TF.to_tensor(image.convert("RGB"))
 
@@ -166,7 +257,10 @@ class MoonViTImageProcessor(BaseImageProcessor):
         """
         Preprocess image and patchify it.
 
-        Tensor-converts FIRST so ``rescale`` never touches PIL (see module docstring).
+        Tensor-converts FIRST so ``rescale`` never touches PIL (see module docstring). The one
+        thing that runs before the conversion is ``prescale_oversized``, which is a no-op below
+        ``MAX_DECODE_PIXELS`` and exists only to keep a pathological image from materialising a
+        multi-gigabyte float32 tensor on its way to a sub-megapixel grid.
 
         Args:
             image (`ImageInput`):
@@ -176,8 +270,17 @@ class MoonViTImageProcessor(BaseImageProcessor):
             patches: torch.Tensor
             grid_hw: list[int, int]
         """
+        target_size = None
+        if isinstance(image, Image.Image):
+            source_w, source_h = image.size
+            reduced = self.prescale_oversized(image)
+            if reduced is not image:
+                # Pin the resize target to the ORIGINAL dimensions: the reduction must not be
+                # able to move the patch grid by a row. See scaled_size.
+                target_size = self.scaled_size(source_h, source_w, self.merge_kernel_size)
+                image = reduced
         image = self.to_tensor(image)
-        image = self.rescale(image, self.merge_kernel_size)
+        image = self.rescale(image, self.merge_kernel_size, target_size=target_size)
         image = self.normalize(image)
         patches, grid_hw = self.patchify(image)
         return patches, grid_hw

@@ -27,6 +27,15 @@ import random
 # other.
 ATTEND_ALL_SUBSEGMENT_ID = 10000
 
+# Side length of MoonViT's 2-D rope table; a patch grid must stay strictly under this on BOTH
+# axes. Duplicated from moonvit/image_processing_moonvit.py rather than imported: keeping this
+# module's imports to math/random is what lets serving environments without Transformer Engine
+# or flash-attn load it (importing the processor would pull in moonvit/__init__.py, which
+# imports modeling_moonvit and hard-requires flash-attn). The two values are pinned together by
+# tests/unit_tests/models/euro_vl/test_visual_token_count.py, which also checks this function
+# against the real processor, so they cannot drift silently.
+MAX_GRID = 512
+
 # EuroLLM's vocabulary is 128005 (128000 base + 5 vision specials), which is odd and therefore
 # cannot be split across tensor-parallel ranks (`VocabParallelEmbedding` shards the vocab rows, so
 # TP must divide it). Megatron's usual rule pads to a multiple of
@@ -89,10 +98,32 @@ def compute_moonvit_visual_tokens(image_size: tuple[int, int], processor) -> int
     in_token_limit: int = processor.in_token_limit
     pad_input: bool = processor.pad_input
 
-    # Mirror rescale() — scale down if raw patch count exceeds the token limit.
+    # Mirror rescale() — TWO independent caps, scaled by whichever binds harder. Computing the
+    # scale in one go (rather than applying the area cap and then the per-side cap) matches
+    # rescale(), which resizes once; applying them in sequence would round twice and drift.
+    scale = 1.0
     if (w // patch_size) * (h // patch_size) > in_token_limit:
         scale = math.sqrt(in_token_limit / ((w // patch_size) * (h // patch_size)))
-        w, h = int(w * scale), int(h * scale)
+
+    # Per-side cap: each side must stay under MoonViT's MAX_GRID-wide rope table. Expressed in
+    # PRE-alignment pixels because the alignment below rounds differently per mode — under
+    # pad_input the budget is additionally rounded down to a whole merge*patch block, since
+    # (MAX_GRID - 1) * patch_size would otherwise pad back up to exactly MAX_GRID patches.
+    max_side_px = (MAX_GRID - 1) * patch_size
+    if pad_input:
+        max_side_h = max_side_px - max_side_px % (merge_h * patch_size)
+        max_side_w = max_side_px - max_side_px % (merge_w * patch_size)
+    else:
+        max_side_h = max_side_w = max_side_px
+    if w * scale > max_side_w:
+        scale = min(scale, max_side_w / w)
+    if h * scale > max_side_h:
+        scale = min(scale, max_side_h / h)
+
+    if scale < 1.0:
+        # max(1, ...) mirrors rescale(): a very thin side can round to 0 px under an aggressive
+        # scale, which the processor clamps rather than letting TF.resize raise.
+        w, h = max(1, int(w * scale)), max(1, int(h * scale))
 
     # Mirror rescale() — pad or crop to ensure dimensions are patch-aligned.
     if pad_input:

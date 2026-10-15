@@ -61,6 +61,15 @@ from megatron.bridge.models.euro_vl.utils import ATTEND_ALL_SUBSEGMENT_ID
 from megatron.bridge.training.utils.visual_inputs import GenericVisualInputs
 
 
+# Source pixels above which a JPEG is decoded at a reduced DCT scale (see _decode_image).
+# Duplicated from MAX_DECODE_PIXELS in models/euro_vl/moonvit/image_processing_moonvit.py
+# rather than imported: that module is also shipped standalone inside the HF export dirs and
+# loaded by AutoImageProcessor in plain transformers environments, so it cannot import from
+# megatron.bridge, and importing it from here would pull in moonvit/__init__.py (which
+# hard-requires flash-attn) just to read an int. The two are pinned together by
+# tests/unit_tests/data/energon/test_oversized_image_decode.py.
+_MAX_DECODE_PIXELS = 89_478_485
+
 # Crude-sample extensions to look for, in priority order.
 _IMAGE_EXTS = ("jpg", "jpeg", "png", "image")
 _VIDEO_EXTS = ("mp4", "webm", "mkv", "mov", "avi", "video")
@@ -328,6 +337,37 @@ def _crude_get(sample: dict, keys: tuple[str, ...]) -> Optional[Any]:
     return None
 
 
+def _decode_image(raw: bytes) -> Image.Image:
+    """Decode image bytes to PIL RGB, scaling the decode itself down for huge JPEGs.
+
+    ``MoonViTImageProcessor.prescale_oversized`` already stops a pathological image from
+    reaching float32 at full resolution, but by then PIL has still materialised the full-size
+    uint8 buffer here (477 MB for a 159 Mpx image). ``draft()`` pushes the reduction into the
+    JPEG decoder's DCT scaling, so the big buffer is never allocated at all -- the difference
+    between ~0.5 GB and ~4 GB of transient per image, multiplied by the 64 dataloader workers
+    a node runs once validation starts. See MAX_DECODE_PIXELS in
+    ``models/euro_vl/moonvit/image_processing_moonvit.py`` for the crash this comes from.
+
+    Only images above that limit are drafted, so every image that trains today decodes exactly
+    as before. ``draft()`` is a no-op for non-JPEG formats and only ever picks 1/2, 1/4 or 1/8,
+    never an arbitrary scale.
+
+    Args:
+        raw: Encoded image bytes from the webdataset shard.
+
+    Returns:
+        The decoded image in RGB mode.
+    """
+    img = Image.open(io.BytesIO(raw))
+    w, h = img.size  # header only; PIL has not decoded pixels yet
+    if w * h > _MAX_DECODE_PIXELS:
+        # Ask for the smallest DCT scale that still covers the budget; draft() rounds up to
+        # the next power-of-two scale, so the result is never below what we requested.
+        shrink = math.sqrt((w * h) / _MAX_DECODE_PIXELS)
+        img.draft("RGB", (max(1, int(w / shrink)), max(1, int(h / shrink))))
+    return img.convert("RGB")
+
+
 class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
     """Crude-sample task encoder for EuroVL energon datasets.
 
@@ -499,15 +539,13 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         imgs: Optional[list] = None
         if multi_image_matches:
             imgs = [sample[k] for _, k in multi_image_matches]
-            imgs = [
-                Image.open(io.BytesIO(im)).convert("RGB") if isinstance(im, (bytes, bytearray)) else im for im in imgs
-            ]
+            imgs = [_decode_image(im) if isinstance(im, (bytes, bytearray)) else im for im in imgs]
         else:
             raw_img = _crude_get(sample, _IMAGE_EXTS)
             if raw_img is not None:
                 # tensor / PIL -> pass through (converted to PIL downstream); bytes -> decode here.
                 if isinstance(raw_img, (bytes, bytearray)):
-                    raw_img = Image.open(io.BytesIO(raw_img)).convert("RGB")
+                    raw_img = _decode_image(raw_img)
                 imgs = [raw_img]
 
         if imgs is not None and len(imgs) > self.max_num_images:

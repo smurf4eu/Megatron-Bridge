@@ -86,7 +86,8 @@ def compute_moonvit_visual_tokens(image_size: tuple[int, int], processor) -> int
     Args:
         image_size: ``(width, height)`` of the input image in pixels.
         processor:  ``MoonViTImageProcessor`` instance, providing ``patch_size``,
-                    ``in_token_limit``, ``merge_kernel_size``, and ``pad_input``.
+                    ``in_token_limit``, ``merge_kernel_size``, and ``pad_input``, and
+                    optionally ``min_token_limit``.
 
     Returns:
         Number of tokens the vision tower will output:
@@ -97,6 +98,9 @@ def compute_moonvit_visual_tokens(image_size: tuple[int, int], processor) -> int
     merge_h, merge_w = processor.merge_kernel_size
     in_token_limit: int = processor.in_token_limit
     pad_input: bool = processor.pad_input
+    # getattr: the vLLM plugin passes the processor class an exported model dir ships, and dirs
+    # exported before min_token_limit existed carry a copy of the class without the attribute.
+    min_token_limit: int | None = getattr(processor, "min_token_limit", None)
 
     # Mirror rescale() — TWO independent caps, scaled by whichever binds harder. Computing the
     # scale in one go (rather than applying the area cap and then the per-side cap) matches
@@ -124,6 +128,14 @@ def compute_moonvit_visual_tokens(image_size: tuple[int, int], processor) -> int
         # max(1, ...) mirrors rescale(): a very thin side can round to 0 px under an aggressive
         # scale, which the processor clamps rather than letting TF.resize raise.
         w, h = max(1, int(w * scale)), max(1, int(h * scale))
+    elif min_token_limit and (w // patch_size) * (h // patch_size) < min_token_limit:
+        # Mirror _min_token_upscaled_size(): round each side UP to a whole patch, clamp to the
+        # per-side budget, and keep the native size if rounding up would overshoot the area cap.
+        up = max(1.0, math.sqrt(min_token_limit * patch_size * patch_size / (h * w)))
+        up_h = min(math.ceil(h * up / patch_size) * patch_size, max_side_h)
+        up_w = min(math.ceil(w * up / patch_size) * patch_size, max_side_w)
+        if (up_h // patch_size) * (up_w // patch_size) <= in_token_limit:
+            w, h = up_w, up_h
 
     # Mirror rescale() — pad or crop to ensure dimensions are patch-aligned.
     if pad_input:

@@ -84,10 +84,23 @@ class MoonViTImageProcessor(BaseImageProcessor):
         image_std: tuple[float, float, float] = OPENAI_DATASET_STD,
         in_token_limit: int = 4096,
         merge_kernel_size: list[int, int] = [2, 2],
+        min_token_limit: int | None = None,
         **kwargs,
     ):
+        """
+        Args:
+            min_token_limit: Optional floor on an image's patch count. An image with fewer
+                patches is upscaled (bicubic) to at least this many, unless the per-side rope
+                cap binds first. ``None`` (the default, and what training uses) disables
+                upscaling and reproduces the previous behaviour exactly. Must not exceed
+                ``in_token_limit``. Video frames are sized by ``MoonViTVideoProcessor``'s own
+                ``min_pixels`` and are unaffected.
+        """
         super().__init__(**kwargs)
+        if min_token_limit is not None and not 0 < min_token_limit <= in_token_limit:
+            raise ValueError(f"min_token_limit must be in (0, in_token_limit={in_token_limit}], got {min_token_limit}")
         self.in_token_limit = in_token_limit
+        self.min_token_limit = min_token_limit
         self.patch_size = patch_size
         self.pad_input = pad_input
         self.image_mean = image_mean
@@ -111,7 +124,7 @@ class MoonViTImageProcessor(BaseImageProcessor):
             merge_kernel_size: MoonViT's ``[merge_h, merge_w]`` patch-merge kernel.
 
         Returns:
-            The ``(height, width)`` to resize to, or ``(h, w)`` when no downscale applies.
+            The ``(height, width)`` to resize to, or ``(h, w)`` when no resize applies.
         """
         patch_size = self.patch_size
 
@@ -146,12 +159,46 @@ class MoonViTImageProcessor(BaseImageProcessor):
         if h * scale > max_side_h:
             scale = min(scale, max_side_h / h)
         if scale >= 1.0:
-            return h, w
+            return self._min_token_upscaled_size(h, w, max_side_h, max_side_w)
         # max(1, ...): a very thin side can round to 0 px under an aggressive scale (a
         # 39583x5 image scales to 7140x0), and TF.resize raises RuntimeError on a zero
         # dimension. Clamping keeps the degenerate case a (tiny) image instead of an
         # exception in a dataloader worker.
         return max(1, int(h * scale)), max(1, int(w * scale))
+
+    def _min_token_upscaled_size(self, h: int, w: int, max_side_h: int, max_side_w: int) -> tuple[int, int]:
+        """Upscale target for an image below ``min_token_limit`` patches, else ``(h, w)``.
+
+        Each side is rounded UP to a whole patch, so the pre-alignment grid is
+        ``ceil(h * up / p) * ceil(w * up / p) >= h * w * up**2 / p**2 = min_token_limit``: the floor
+        holds in both pad modes, and alignment afterwards is a no-op (crop) or pads only to the
+        merge block (pad). The scale is also floored at 1.0 because an image can cover
+        ``min_token_limit`` patches by AREA yet floor to fewer, e.g. 447x461 px is 1051 patches of
+        area but only 31x32 = 992 whole patches; there the sides are just rounded up to the next
+        patch.
+
+        Two guards keep the existing caps authoritative: each side is clamped to the per-side rope
+        budget (so a sliver like 4000x5 widens only to 510 patches and stays under the floor), and
+        if rounding up would push the grid past ``in_token_limit`` the image keeps its native size.
+
+        Args:
+            h: Source height in pixels.
+            w: Source width in pixels.
+            max_side_h: Per-side pixel budget for the height, as computed in ``scaled_size``.
+            max_side_w: Per-side pixel budget for the width, as computed in ``scaled_size``.
+
+        Returns:
+            The ``(height, width)`` to resize to, or ``(h, w)`` when no upscale applies.
+        """
+        patch_size = self.patch_size
+        if not self.min_token_limit or (h // patch_size) * (w // patch_size) >= self.min_token_limit:
+            return h, w
+        up = max(1.0, math.sqrt(self.min_token_limit * patch_size * patch_size / (h * w)))
+        new_h = min(math.ceil(h * up / patch_size) * patch_size, max_side_h)
+        new_w = min(math.ceil(w * up / patch_size) * patch_size, max_side_w)
+        if (new_h // patch_size) * (new_w // patch_size) > self.in_token_limit:
+            return h, w
+        return new_h, new_w
 
     def rescale(
         self,
@@ -159,7 +206,7 @@ class MoonViTImageProcessor(BaseImageProcessor):
         merge_kernel_size: list[int, int] = [2, 2],
         target_size: tuple[int, int] | None = None,
     ) -> torch.Tensor:
-        """Downscale to fit ``in_token_limit`` patches, then align to the patch/merge grid.
+        """Resize to the ``[min_token_limit, in_token_limit]`` patch budget, then align to the grid.
 
         Operates on a ``[C, H, W]`` tensor (torchvision bicubic), not PIL — see the module
         docstring for why this replaced the reference's PIL path.

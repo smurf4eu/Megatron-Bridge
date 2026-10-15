@@ -37,6 +37,14 @@ SHAPES = [
     (8000, 8000),
     (14, 14),
     (7154, 7154),
+    # Below a min_token_limit floor: tiny, thin, and just-under-by-whole-patches (447x461 px is
+    # 1051 patches of area but 31x32 = 992 whole patches).
+    (1, 1),
+    (30, 20),
+    (300, 2),
+    (2, 300),
+    (447, 461),
+    (4000, 5),
 ]
 
 
@@ -52,6 +60,14 @@ def _processors():
         pytest.param(MoonViTImageProcessor(**SHIPPED), id="shipped_pad"),
         pytest.param(MoonViTImageProcessor(**{**SHIPPED, "pad_input": False}), id="crop"),
         pytest.param(MoonViTImageProcessor(**{**SHIPPED, "in_token_limit": 1024}), id="small_budget"),
+        pytest.param(MoonViTImageProcessor(**{**SHIPPED, "min_token_limit": 336}), id="min336_pad"),
+        pytest.param(MoonViTImageProcessor(**{**SHIPPED, "min_token_limit": 1024}), id="min1024_pad"),
+        pytest.param(
+            MoonViTImageProcessor(**{**SHIPPED, "pad_input": False, "min_token_limit": 1024}), id="min1024_crop"
+        ),
+        pytest.param(
+            MoonViTImageProcessor(**{**SHIPPED, "in_token_limit": 1024, "min_token_limit": 1024}), id="min_eq_cap"
+        ),
     ]
 
 

@@ -1,0 +1,12 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/cc_ocr/ (_default_yaml_template + cc_ocr_multi_scene_ocr.yaml
+flattened into one file; utils re-exported unchanged).
+
+Only change vs upstream: generation_kwargs adds repetition_penalty: 1.05, and the task is renamed
+cc_ocr_multi_scene_ocr -> cc_ocr_multi_scene_ocr_local. Prompt, dataset, max_new_tokens and scoring are upstream's.
+
+Why: at the default 1.0, 22.5% of EuroVL iter_18615 transcriptions loop to the 4096-token cap. The 2026-10-15 A/B on
+iter_18615 (paired per doc) gave macro F1 53.0 -> 58.9 and loops 22.5% -> 17.3%,
+with every Chinese subset +5 to +16 and Latin-script subsets 64.4 -> 66.5. The penalty is NOT applied globally: on
+short-answer tasks it costs DocVQA -0.33 and ChartQA -0.60 (it adds units and reformats: "2" -> "2%"). It is set on
+the task, so every model evaluated on this task (including the Qwen3-VL-2B reference) gets the same setting.
+vLLM's repetition_penalty also penalises tokens that appear in the prompt.

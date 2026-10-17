@@ -49,6 +49,9 @@ class EnergonProvider(DatasetProvider):
     num_val_workers: int | None = None
     dataloader_type: str = "external"
     task_encoder: Optional[Any] = None
+    # Task encoder for the VALIDATION split; None reuses task_encoder. Set it when training
+    # encodes samples in a way validation must not, e.g. EuroVL's train-only JPEG augmentation.
+    validation_task_encoder: Optional[Any] = None
     # Enable batch-level online sequence packing (vlm_step in-batch packer).
     pack_sequences_in_batch: bool = False
     # Enable energon fill-to-seq_length packing: buffers this many encoded samples and
@@ -80,18 +83,17 @@ class EnergonProvider(DatasetProvider):
                 "energon packing yields one packed sequence per batch; set "
                 f"train.micro_batch_size=1 (got {self.micro_batch_size}). THD/CP requires it."
             )
-        if (
-            self.pack_sequences_in_batch
-            and self.task_encoder is not None
-            and hasattr(self.task_encoder, "pack_sequences")
-        ):
-            self.task_encoder.pack_sequences = True
+        if self.pack_sequences_in_batch:
+            for encoder in (self.task_encoder, self.validation_task_encoder):
+                if encoder is not None and hasattr(encoder, "pack_sequences"):
+                    encoder.pack_sequences = True
         dataset = EnergonMultiModalDataModule(
             path=self.path,
             tokenizer=context.tokenizer if context.tokenizer is not None else self.tokenizer,
             image_processor=self.image_processor,
             seq_length=self.seq_length,
             task_encoder=self.task_encoder,
+            validation_task_encoder=self.validation_task_encoder,
             micro_batch_size=self.micro_batch_size,
             global_batch_size=self.global_batch_size,
             num_workers=self.num_workers,

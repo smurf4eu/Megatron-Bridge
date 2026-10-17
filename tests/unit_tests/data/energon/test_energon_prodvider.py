@@ -67,6 +67,7 @@ class TestEnergonProvider:
             image_processor=params["image_processor"],
             seq_length=params["seq_length"],
             task_encoder=params["task_encoder"],
+            validation_task_encoder=None,
             micro_batch_size=params["micro_batch_size"],
             global_batch_size=params["global_batch_size"],
             num_workers=params["num_workers"],
@@ -85,3 +86,27 @@ class TestEnergonProvider:
         assert list(train_iter) == [1, 2]
         assert list(val_iter) == [3, 4]
         assert list(test_iter) == [3, 4]
+
+    @patch("megatron.bridge.data.energon.energon_provider.EnergonMultiModalDataModule")
+    def test_validation_task_encoder_is_forwarded(self, mock_datamodule_cls):
+        """A separate validation encoder reaches the datamodule (which uses it for the val split)
+        and gets the same in-batch packing switch as the training encoder."""
+        mock_datamodule_cls.return_value.val_dataloader.side_effect = lambda: iter([])
+        train_encoder, val_encoder = MagicMock(), MagicMock()
+        provider = EnergonProvider(
+            path="test/path",
+            seq_length=2048,
+            micro_batch_size=1,
+            global_batch_size=8,
+            num_workers=4,
+            task_encoder=train_encoder,
+            validation_task_encoder=val_encoder,
+            pack_sequences_in_batch=True,
+        )
+        provider.build_datasets(MagicMock(spec=DatasetBuildContext))
+
+        kwargs = mock_datamodule_cls.call_args.kwargs
+        assert kwargs["task_encoder"] is train_encoder
+        assert kwargs["validation_task_encoder"] is val_encoder
+        assert train_encoder.pack_sequences is True
+        assert val_encoder.pack_sequences is True

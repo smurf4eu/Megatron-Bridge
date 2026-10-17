@@ -116,7 +116,7 @@ from a `mixture.yaml` of per-dataset weights, discovered under a configurable da
 (`EuroVLEnergonProvider`). Each sample is a media file plus a `{key}.json` holding a ChatML
 conversation.
 
-Three behaviours worth knowing:
+Four behaviours worth knowing:
 
 * **Fill-to-`seq_length` packing** — several samples are packed into one sequence with
   `cu_seqlens`, so `train_iters` is not auto-derived and must be set explicitly at launch.
@@ -126,6 +126,20 @@ Three behaviours worth knowing:
   emit.
 * **Message trees** — branching conversations are packed once with per-token subsegment ids
   and branch-isolated attention. See [message-tree-packing.md](message-tree-packing.md).
+* **Train-only JPEG augmentation** (`qwen3_euro_vl_2b_sft_config`) — nearly every stored
+  training image is JPEG q92, and the model trained on that one compression level lost
+  grounding on re-compressed images, worst around q75 (RefCOCO testA 89.4 clean, 31.3 at q75,
+  76.9 at q50). A 500-iteration grounding-only anneal with the augmentation flattens the curve:
+  88.5 at q75, every quality from q50 to q90 within 3 points of clean.
+  `JpegAugmentConfig(prob=0.5, quality_min=60, quality_max=100)` makes `EuroVLTaskEncoder`
+  re-encode half the still images at a uniform quality in 60-100, always 4:2:0. The image size
+  is unchanged, so token counts are too, and video frames are left alone. Draws are seeded from
+  energon's worker seed and sample index, so a checkpoint resume reproduces them. Validation
+  gets its own encoder without it (`dataset.validation_task_encoder`), and the provider refuses
+  an augmented validation split. `EUROVL_JPEG_AUG_PROB` sets the probability (default 0.5; `0`
+  turns it off, e.g. for an anneal arm compared with a control that ran without it); a CLI
+  override cannot reach it, since the recipe builds the encoder object itself. Measurements are in
+  [architecture-trace.md](architecture-trace.md#training-images-one-jpeg-quality-found-2026-10-15).
 
 Samples whose attached media and `<image>`/`<video>` markers disagree, whose video fails to
 decode, or which contain no supervisable answer are skipped with a warning rather than

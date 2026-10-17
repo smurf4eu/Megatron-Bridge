@@ -300,6 +300,14 @@ class EuroVLEnergonProvider(EnergonProvider):
 
     def build_datasets(self, context):
         """Generate the repeat-factor blend metadataset, point ``path`` at it, then defer to base."""
+        # JPEG augmentation is train-only: validation loss must score images as stored, or it
+        # stops being comparable across runs. Checked first, before any filesystem work.
+        val_encoder = self.validation_task_encoder if self.validation_task_encoder is not None else self.task_encoder
+        if getattr(val_encoder, "jpeg_augment", None) is not None:
+            raise ValueError(
+                "The validation split would be JPEG-augmented: its task encoder has jpeg_augment set. "
+                "Set dataset.validation_task_encoder to an encoder built with jpeg_augment=None."
+            )
         # Gate energon fill-to-seq_length packing on the explicit toggle. When on, ensure a
         # buffer size is set (default 256); when off, disable packing so the base provider
         # skips the MBS==1 assert and trains on unpacked (padded) sequences.

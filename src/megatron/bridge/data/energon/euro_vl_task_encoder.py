@@ -34,13 +34,15 @@ import io
 import json
 import logging
 import math
+import random
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
-from megatron.energon import Cooker, SkipSample, basic_sample_keys
+from megatron.energon import Cooker, SkipSample, WorkerConfig, basic_sample_keys
+from megatron.energon.rng import SystemRng
 from megatron.energon.task_encoder.base import stateless
 from PIL import Image
 
@@ -70,6 +72,17 @@ from megatron.bridge.training.utils.visual_inputs import GenericVisualInputs
 # tests/unit_tests/data/energon/test_oversized_image_decode.py.
 _MAX_DECODE_PIXELS = 89_478_485
 
+# JPEG augmentation (see JpegAugmentConfig). Re-encodes always use 4:2:0 chroma subsampling: it is
+# what PIL, phone cameras and most web images write, every training image is already 4:2:0, and
+# the q75 grounding collapse it targets happens in 4:2:0 too (q90 4:2:0 re-encodes are fine).
+_JPEG_AUGMENT_SUBSAMPLING = "4:2:0"
+# Images above this many times the processor's target area (in_token_limit patches) are not
+# re-encoded. The cost grows with pixels (~5 ms at 0.8 MP, ~115 ms at 12 MP, ~1 s and two
+# full-size buffers near _MAX_DECODE_PIXELS), and the dataloader workers are host-memory bound.
+# 16x (~12.8 MP for in_token_limit=4096, patch 14) skipped no image in a 295-image sample of
+# the mixture, so in practice only pathological images are excluded.
+_JPEG_AUGMENT_MAX_AREA_FACTOR = 16
+
 # Crude-sample extensions to look for, in priority order.
 _IMAGE_EXTS = ("jpg", "jpeg", "png", "image")
 _VIDEO_EXTS = ("mp4", "webm", "mkv", "mov", "avi", "video")
@@ -92,10 +105,13 @@ __all__ = [
     "ATTEND_ALL_SUBSEGMENT_ID",
     "EuroVLTaskEncoder",
     "EuroVLTaskSample",
+    "JpegAugmentConfig",
     "assistant_answer_mask",
     "assistant_answer_spans",
     "check_media_placeholders",
     "count_media_markers",
+    "draw_jpeg_quality",
+    "jpeg_reencode",
 ]
 
 # Role name the chat template writes into an assistant turn's header.
@@ -368,6 +384,72 @@ def _decode_image(raw: bytes) -> Image.Image:
     return img.convert("RGB")
 
 
+@dataclass(frozen=True)
+class JpegAugmentConfig:
+    """Train-time JPEG re-encode of still images, to widen the compression levels the model sees.
+
+    The data pipeline stored nearly every EuroVL training image as JPEG q92 4:2:0, and the model
+    became tied to that one setting: RefCOCO testA grounding at SFT iter 18615 is 92.7 clean,
+    90.0 at q90, 78.0 at q80 and 28.7 at q75, while real-world images are commonly q70-85.
+    Re-encoding a share of the training images at random qualities covers that range. InternVL
+    2.0-3.5 do the same (every image, q75-100, 4:2:0); see docs/models/euro_vl/architecture-trace.md.
+
+    Attributes:
+        prob: Probability that an image is re-encoded; the rest keep their stored bytes.
+        quality_min: Lowest JPEG quality drawn, inclusive.
+        quality_max: Highest JPEG quality drawn, inclusive.
+    """
+
+    prob: float
+    quality_min: int
+    quality_max: int
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.prob <= 1.0:
+            raise ValueError(f"JpegAugmentConfig.prob must be in [0, 1], got {self.prob}")
+        if not 1 <= self.quality_min <= self.quality_max <= 100:
+            raise ValueError(
+                "JpegAugmentConfig needs 1 <= quality_min <= quality_max <= 100, got "
+                f"quality_min={self.quality_min}, quality_max={self.quality_max}"
+            )
+
+
+def draw_jpeg_quality(rng: random.Random, config: JpegAugmentConfig) -> int | None:
+    """Draw one image's re-encode quality, uniform over the configured range.
+
+    Args:
+        rng: The image's own generator (see ``EuroVLTaskEncoder._reencode_images``).
+        config: Probability and quality range.
+
+    Returns:
+        The JPEG quality to re-encode at, or ``None`` to keep the stored image.
+    """
+    if rng.random() >= config.prob:
+        return None
+    return rng.randint(config.quality_min, config.quality_max)
+
+
+def jpeg_reencode(img: Image.Image, quality: int) -> Image.Image:
+    """Encode ``img`` as a 4:2:0 JPEG at ``quality`` and decode it back.
+
+    The size is unchanged, so the patch grid and the image-token count are too. The result keeps
+    PIL's ``quantization`` tables, from which the quality can be read back.
+
+    Args:
+        img: The decoded image; any mode (palette, alpha and grey are converted to RGB first).
+        quality: JPEG quality, 1-100.
+
+    Returns:
+        The re-encoded image, mode RGB.
+    """
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="JPEG", quality=quality, subsampling=_JPEG_AUGMENT_SUBSAMPLING)
+    buf.seek(0)
+    out = Image.open(buf)
+    out.load()  # decode now, while the buffer is alive
+    return out
+
+
 class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
     """Crude-sample task encoder for EuroVL energon datasets.
 
@@ -381,6 +463,9 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         min_answer_tokens_after_trim: Truncate (instead of skip) an overflowing sample whose cut
             falls inside its final answer, if at least this many answer tokens survive. ``None``
             skips every overflowing sample. See ``HFEncoderVLMTaskEncoder``.
+        jpeg_augment: Re-encode still images at random JPEG qualities (``JpegAugmentConfig``).
+            Training only: build the validation encoder without it (``EuroVLEnergonProvider``
+            refuses an augmented validation split). ``None`` leaves every image as stored.
     """
 
     def __init__(
@@ -392,6 +477,7 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         max_num_images: int = 16,
         min_answer_tokens_after_trim: int | None = None,
         supervise_turn_end: bool = True,
+        jpeg_augment: JpegAugmentConfig | None = None,
     ) -> None:
         # EuroVLProcessor returns pixel_values + image_grid_thw for images and
         # pixel_values_videos + video_grid_thw for videos; capture all four so
@@ -433,6 +519,13 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         # redundant. It costs video datasets a factor ~sqrt(B) of weight against the flat
         # baseline, so revisit the mixture repeat factors before enabling it.
         self.root_subsegments = root_subsegments
+        self.jpeg_augment = jpeg_augment
+        if jpeg_augment is not None:
+            # Derived from the processor this encoder feeds, so the cap follows its token budget.
+            image_processor = processor.image_processor
+            self._jpeg_augment_max_pixels = (
+                _JPEG_AUGMENT_MAX_AREA_FACTOR * image_processor.in_token_limit * image_processor.patch_size**2
+            )
         # Register the cooker that decodes a crude sample into a ChatMLSample. A bound
         # method is picklable (the encoder itself is sent to dataloader workers).
         self.cookers = [Cooker(cook=self._cook)]
@@ -518,6 +611,54 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         idxs = vp.sample_frame_indices(duration, total)
         return [self._frame_to_pil(frames[i]) for i in idxs], [i / float(fps) for i in idxs]
 
+    def _reencode_images(self, imgs: list, key: str) -> list:
+        """Apply ``self.jpeg_augment`` to each still image of one sample.
+
+        Each image draws from its own ``random.Random``, seeded from energon's worker seed and
+        current sample index plus the sample key and the image's position:
+
+        * energon restores the sample index when it restores a sample after a checkpoint resume,
+          so a restored sample is re-encoded exactly as before;
+        * a sample that comes round again (repeat factor > 1, or another epoch) has a new index,
+          so it gets a fresh draw;
+        * the key keeps two datasets that share a worker from drawing alike at the same index;
+        * the global ``random`` / numpy / torch generators are never touched.
+
+        Args:
+            imgs: Decoded images, in conversation order.
+            key: The sample's ``__key__``.
+
+        Returns:
+            The images, each either as given or re-encoded at its drawn quality.
+
+        Raises:
+            RuntimeError: Outside an energon dataloader worker, where there is no restorable seed.
+            TypeError: If an image is not a decoded PIL image (energon ``auto_decode=True``).
+        """
+        worker_config = WorkerConfig.active_worker_config
+        if worker_config is None:
+            raise RuntimeError(
+                "jpeg_augment needs an active energon dataloader worker: its seed and sample index "
+                "make the draw reproducible across checkpoint resumes. It is for the training loader "
+                "only; build any other encoder with jpeg_augment=None."
+            )
+        worker_seed = worker_config.worker_seed()
+        sample_index = self.current_sample_index
+        out = []
+        for i, img in enumerate(imgs):
+            if not isinstance(img, Image.Image):
+                raise TypeError(
+                    f"jpeg_augment needs decoded PIL images, got {type(img).__name__} in sample {key}. "
+                    "Build the dataset with energon_dataset_kwargs={'auto_decode': False}."
+                )
+            if img.width * img.height > self._jpeg_augment_max_pixels:
+                out.append(img)
+                continue
+            rng = random.Random(SystemRng.get_seed_from_args(worker_seed, sample_index, key, i))
+            quality = draw_jpeg_quality(rng, self.jpeg_augment)
+            out.append(img if quality is None else jpeg_reencode(img, quality))
+        return out
+
     def _cook(self, sample: dict) -> ChatMLSample:
         """Decode a crude sample (``jpg``/``mp4`` + ``json`` conversation) into a :class:`ChatMLSample`.
 
@@ -556,6 +697,10 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
                 self.max_num_images,
             )
             raise SkipSample()
+        # Train-only JPEG augmentation, after the count check so skipped samples cost nothing.
+        # Still images only: video frames come from video codecs, a different artifact family.
+        if imgs is not None and self.jpeg_augment is not None:
+            imgs = self._reencode_images(imgs, sample.get("__key__", "<unknown>"))
 
         # Multi-video sample: `vid{i}.<ext>` parts (positional with `<video>` tokens); else a
         # single bare `mp4` part. Each is decoded to a list of frames; None when no video part.

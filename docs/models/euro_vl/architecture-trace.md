@@ -200,6 +200,106 @@ Patched 6.0.1 is byte-identical to native 7.3.2 on all 3296 cases, and identical
 6.0.1 on every case the old code already handled (0 regressions; 283 crashes fixed). Unit tests:
 `tests/unit_tests/data/energon/test_sharder_compat.py` (77 tests).
 
+## Training images: one JPEG quality (found 2026-10-15)
+
+The data pipeline re-saved nearly every training image as **JPEG q92, 4:2:0**, so the model has
+seen essentially one compression level. Read from the quantisation tables (60 images per
+dataset): all 45 grounding, pointing, GUI, counting and spatial sets are q92 (5 GUI sets q90),
+including `refcoco_ground`, whose COCO originals are q90/q96; 26 of 31 sampled sets elsewhere are
+q92 too.
+
+Grounding is tied to that level. RefCOCO testA at SFT iter 18615, Acc@0.5, after re-encoding the
+eval image at quality q (225-doc subset):
+
+| | clean | q96 | q95 | q94 | q90 | q85 | q80 | q76 | q75 | q74 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| non-square (n=150) | 92.7 | 79.3 | 76.7 | 77.3 | 90.0 | 83.3 | 78.0 | 36.0 | 28.7 | 30.0 |
+| square (n=75) | 78.7 | 73.3 | 69.3 | 73.3 | 78.7 | 76.0 | 77.3 | 61.3 | 53.3 | 58.7 |
+
+* **A dip centred on q75, not a cliff.** On the full testA (2026-10-16, all 5,657 docs) accuracy
+  falls to 31.3 at q75 but recovers below it, so harsher compression is *not* worse:
+
+  | | clean | q90 | q85 | q80 | q75 | q70 | q65 | q60 | q55 | q50 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | all docs | 89.4 | 90.0 | 86.7 | 77.7 | **31.3** | 55.3 | 80.5 | 82.1 | 78.8 | 76.9 |
+
+  q75 is PIL's default quality and the quality of the one sampled non-grounding training set not at
+  q92 (`ocr/gemini_textvqa_filtered`); a learned association between that compression signature and
+  a different kind of data would explain a dip that harsher q50-65 escapes. Unverified. There is
+  also a smaller dip *above* the training quality (q94-96, 225-doc subset).
+* **Not memorisation:** the 274 testA images that never occur in training (2,216 docs) fall as far,
+  88.1 clean to 28.7 at q75.
+* **Not general fragility:** Gaussian noise of the same mean pixel difference as q75 (MAD 4.8)
+  scores 90.1, a 1-px shift 89.2, against 89.4 clean (full testA).
+* **Not chroma subsampling:** PIL re-encodes are 4:2:0 at q90, which works, and at q75, which fails.
+* **SFT made it worse:** on never-trained non-square images, q75 went from 44.1 at iter 5500 to
+  26.1 at 18615 while clean rose from 74.1 to 88.3.
+
+Real-world images are commonly q70-85, right around the dip.
+
+**Fix (training side):** `JpegAugmentConfig(prob=0.5, quality_min=60, quality_max=100)` in
+`qwen3_euro_vl_2b_sft_config`. Of the open VLMs checked, only InternVL documents this (2.0-3.5:
+every image, q75-100, 4:2:0, images only; PaliGemma reports q75-95 at an undisclosed rate); Qwen,
+GLM and the Nemotron VL family show no JPEG augmentation, and no one has published an ablation. Ours
+differs on purpose: half the images keep their stored bytes, to protect clean accuracy, and the floor
+is q60, so real-world q70-85 and the q75 dip are both well inside the range. Text-heavy training images
+(document, chart, GUI, scene text) stay legible down to q50 at the resolution the model sees
+(PSNR 35-47 dB at q60). The re-encode happens at the stored resolution, before the processor
+resizes, as a user's photo is compressed before it reaches us; InternVL re-encodes after resizing.
+
+Per image, on one Grace core, 295 images from 60 random datasets:
+
+| step | mean | median |
+|---|---|---|
+| decode the stored JPEG | 2.6 ms | 1.6 ms |
+| MoonViT preprocess | 11.0 ms | 4.1 ms |
+| re-encode round-trip (PIL, libjpeg-turbo) | 5.5 ms | 3.5 ms |
+| same with OpenCV | 17.6 ms | 10.4 ms |
+
+At `prob=0.5` that is +2.8 ms per image on average, against the ~0.75 s per sample each of the
+4 loader workers per GPU had in run 1 (4.87 s/iteration, ~26 samples per GPU per iteration).
+On the real training loader (4 workers, image and multi-image categories, same seed so both runs
+read the same 1,050 samples into the same packs, warm file cache) it is not measurable: 6.85
+packs/s off vs 6.83 on. A cold-cache first run read 4.61, so file I/O moves the number far more
+than the re-encode does. Training consumes ~0.8 packs/s per GPU (4 packs per 4.87 s iteration).
+Images larger than 16x the processor's target area (`in_token_limit x patch_size^2`, ~12.8 MP)
+are not re-encoded; none of the 295 sampled images were.
+
+The draw for image `i` of a sample seeds a private `random.Random` from
+`(worker_seed, current_sample_index, __key__, i)`. energon restores the sample index when it
+restores a sample on resume, so a resume replays the same qualities; a sample seen again (repeat
+factor > 1) gets a new index and a fresh draw. Unit tests:
+`tests/unit_tests/data/energon/test_euro_vl_jpeg_augment.py`.
+
+**Result: a grounding-only anneal with the augmentation removes the dip (2026-10-16).** From
+iter 18615 (weights only, fresh optimizer), 500 iterations at GBS 256 on 4 nodes, LR 5e-6 to 0
+linear, on `image/grounding` only (5.09M samples, Objects365 88%, RefCOCO 5%), augmentation as in
+the recipe; 8.1 node-hours (job 2356646). RefCOCO testA Acc@0.5 by eval re-encode quality, served
+by vLLM on identical settings:
+
+| | clean | q90 | q85 | q80 | q75 | q70 | q65 | q60 | q55 | q50 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| iter 18615, all docs | 89.4 | 90.0 | 86.7 | 77.7 | 31.3 | 55.3 | 80.5 | 82.1 | 78.8 | 76.9 |
+| **anneal, all docs** | **90.6** | 90.1 | 89.0 | 88.5 | **88.5** | 88.1 | 88.1 | 87.9 | 87.7 | 87.9 |
+| iter 18615, never-trained images | 88.1 | 88.9 | 85.1 | 74.7 | 28.7 | 53.1 | 79.3 | 80.2 | 77.5 | 75.8 |
+| **anneal, never-trained images** | **88.9** | 88.2 | 86.7 | 86.3 | **86.5** | 86.2 | 85.3 | 85.2 | 85.3 | 85.7 |
+
+The never-trained rows are the 274 testA images (2,216 docs) that never occur in training. The
+curve is now flat: the worst quality is within 3.7 points of clean on never-trained images (was
+59.4), and clean did not drop. Answers stay well-formed: every answer parses as a box, and boxes
+covering over 60% of the image (the hedging seen at q75) fell from 9.8% to 3.0%, the clean rate.
+
+Caveats: there is no control arm (the same anneal without augmentation), so the +0.8 to +1.2 on
+clean and part of the recovery could come from the extra grounding training; a 57-point recovery at
+q75 is far beyond what 500 iterations of q92 data plausibly give, since SFT on q92 data made q75
+worse. A grounding-only anneal is a mechanism test, not a model to ship: non-grounding benchmarks
+were not measured. The anneal trained with the `min_token_limit: 336` floor now in the processor
+scaffold; no testA image is below 560 patches, so it does not affect these numbers.
+
+Every RefCOCO number needs the harness fix `3544afe87` (upstream lmms-eval re-saves each RefCOCO
+image at PIL's default q75), otherwise "clean" is really q75. These numbers come from
+`vllm_check.py`, which serves the dataset's own bytes.
+
 ## Invariants worth asserting against
 
 1. `EUROLLM_PADDED_VOCAB_SIZE` must stay >= the real vocab and divisible by every TP degree used.
@@ -217,3 +317,8 @@ Patched 6.0.1 is byte-identical to native 7.3.2 on all 3296 cases, and identical
    raises `IndexError` in `Sharder._split_shards` instead; `data/energon/sharder_compat.py`
    backports the upstream guard. Verify a loader change by checking the per-worker ranges tile
    `[0, total)` exactly — a wrong split is silent, a crash is not.
+6. Validation must score images as stored. A train-only encoder setting (JPEG augmentation)
+   needs a separate `dataset.validation_task_encoder`; `EuroVLEnergonProvider` raises if the
+   validation encoder has `jpeg_augment` set. `run_config.yaml` records task encoders by class
+   only (`_target_`, no arguments), so the recipe source, not the run config, is the record of
+   what a run's encoder did.

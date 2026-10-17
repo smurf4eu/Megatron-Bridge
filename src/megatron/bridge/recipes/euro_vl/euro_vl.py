@@ -677,6 +677,8 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         10% linear warmup, cosine decay over the run),
       * the answer-trim rule (``min_answer_tokens_after_trim=128``) the EuroLLM SFT uses, so an
         overflowing sample is trimmed rather than dropped,
+      * train-only JPEG augmentation: half the images re-encoded at a random quality in 60-100
+        (4:2:0); validation gets its own encoder without it,
       * continuation from the Qwen3 PA checkpoint, not the random-projector base.
 
     Everything else (packing, sqrt loss weighting, TE cross-entropy, DDP/precision, parallelism)
@@ -697,7 +699,7 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     Raises:
         FileNotFoundError: If the Qwen3 PA checkpoint is missing.
     """
-    from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder
+    from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder, JpegAugmentConfig
 
     cfg = _build_qwen3_base_sft_config()
 
@@ -738,13 +740,30 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # Full blend + the EuroLLM SFT's answer-trim rule. The task encoder is rebuilt (rather than
     # mutated) so the trim threshold goes through its constructor validation; the processor is
     # reused, since it already carries the seq_length-derived video token budget.
-    task_encoder = EuroVLTaskEncoder(
-        processor=cfg.dataset.task_encoder.processor,
+    #
+    # JPEG augmentation, training only. Every stored training image is JPEG q92, and iter 18615's
+    # grounding collapses on re-compressed images, worst around q75 (RefCOCO testA 31.3 at q75 vs
+    # 89.4 clean). Half the images are re-encoded at a uniform quality in 60-100, covering
+    # real-world q70-85 and that dip; the other half keep their stored bytes, protecting clean
+    # accuracy. A grounding-only anneal with it lifts q75 to 88.5 (architecture-trace.md). Validation gets
+    # an identical encoder without it, so val loss stays comparable with earlier runs.
+    # EUROVL_JPEG_AUG_PROB=0 turns it off (e.g. an anneal arm compared with a control that ran
+    # without it); the encoder object is built here, so CLI overrides cannot reach it.
+    jpeg_prob = float(os.environ.get("EUROVL_JPEG_AUG_PROB", "0.5"))
+    processor = cfg.dataset.task_encoder.processor
+    cfg.dataset.task_encoder = EuroVLTaskEncoder(
+        processor=processor,
+        seq_length=seq_length,
+        sqrt_loss_weighting=True,
+        min_answer_tokens_after_trim=128,
+        jpeg_augment=JpegAugmentConfig(prob=jpeg_prob, quality_min=60, quality_max=100) if jpeg_prob > 0 else None,
+    )
+    cfg.dataset.validation_task_encoder = EuroVLTaskEncoder(
+        processor=processor,
         seq_length=seq_length,
         sqrt_loss_weighting=True,
         min_answer_tokens_after_trim=128,
     )
-    cfg.dataset.task_encoder = task_encoder
     cfg.dataset.mixture_file = os.path.join(EUROVL_ENERGON_ROOT, "mixture.yaml")
     cfg.dataset.seq_length = seq_length
 

@@ -235,6 +235,16 @@ class EuroVLModelProvider(GPTModelProvider):
     # EuroLLM hidden_size.
     projector_output_dim: int = 2048
 
+    # Opt-in video token pooling (corner_attention_pool.py). None (default): video frames take
+    # the same 2x2 pixel-unshuffle merge as images, byte for byte the model trained so far.
+    # "corner_attention": CornerAttentionPool over raw patches in 3x3 windows, output glued to
+    # 4 * hidden = projector_input_dim so the trained projector is reused. Images are never
+    # affected. The video processor must use the same window (EuroVLProcessor.from_pretrained
+    # ``video_merge_kernel_size``) so placeholder counts match the pooled token count.
+    video_pool: Optional[str] = None
+    video_merge_kernel_size: int = 3
+    video_pool_num_heads: int = 16
+
     # Explicit padded vocabulary size, honoured by _resolve_padded_vocab_size when
     # `should_pad_vocab` is set. Pinning one value keeps a checkpoint's embedding shape identical
     # across TP degrees; None falls back to Megatron's per-TP rule (a different size per TP).

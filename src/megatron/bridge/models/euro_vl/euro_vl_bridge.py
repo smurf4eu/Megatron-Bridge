@@ -123,8 +123,27 @@ class EuroVLBridge(MegatronModelBridge):
         provider.vision_end_token_id = hf_config.vision_end_token_id
         provider.vision_pad_token_id = hf_config.vision_pad_token_id
         provider.video_token_id = hf_config.video_token_id
+        # Opt-in video pooling; absent on checkpoints exported before it existed (= off).
+        provider.video_pool = getattr(hf_config, "video_pool", None)
+        provider.video_merge_kernel_size = getattr(hf_config, "video_merge_kernel_size", 3)
+        provider.video_pool_num_heads = getattr(hf_config, "video_pool_num_heads", 16)
 
         return provider
+
+    @classmethod
+    def megatron_to_hf_config(cls, provider) -> dict:
+        """Add the video-pool fields to the exported HF config.
+
+        They are provider fields with no ``CONFIG_MAPPING`` entry, so without this an export of a
+        pooled run writes ``video_pool.*`` tensors next to a config that says no pool: the HF
+        model then ignores those tensors and the processor sizes video for the 2x2 merge, i.e. a
+        pooled checkpoint is silently evaluated as a 2x2 model.
+        """
+        hf_config = super().megatron_to_hf_config(provider)
+        hf_config["video_pool"] = getattr(provider, "video_pool", None)
+        hf_config["video_merge_kernel_size"] = getattr(provider, "video_merge_kernel_size", 3)
+        hf_config["video_pool_num_heads"] = getattr(provider, "video_pool_num_heads", 16)
+        return hf_config
 
     # Vocab-row keys that differ in size between HF (real vocab) and Megatron (padded for TP).
     _VOCAB_HF_PARAMS = ("language_model.model.embed_tokens.weight", "language_model.lm_head.weight")
@@ -232,6 +251,9 @@ class EuroVLBridge(MegatronModelBridge):
                 # nn.Linear/Conv2d weights (e.g. multi_modal_projector.fc1.bias).
                 ReplicatedMapping(megatron_param="vision_tower.**", hf_param="vision_tower.**"),
                 ReplicatedMapping(megatron_param="multi_modal_projector.**", hf_param="multi_modal_projector.**"),
+                # Optional video pool (same plain nn.Module on both sides); the pattern matches
+                # nothing on a model without it.
+                ReplicatedMapping(megatron_param="video_pool.**", hf_param="video_pool.**"),
             ]
         )
         return MegatronMappingRegistry(*mappings)

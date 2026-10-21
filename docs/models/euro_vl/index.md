@@ -36,6 +36,13 @@ Images are encoded at native aspect ratio. **Video is 2D-only**: every frame is 
 independently by the same 2D vision tower, matching how Kimi-VL works — there is no temporal
 grouping in the encoder.
 
+**Optional video pooling (`video_pool="corner_attention"`, off by default).** With it on, video
+frames skip the 2x2 merge: each 3x3 window of raw patches is pooled by Molmo2-style attention
+into four corner vectors glued to the same 4608 width, so the trained projector is reused and a
+frame costs 9 patches per token instead of 4. Images are unaffected. The processor must be built
+with `video_merge_kernel_size=3` to match (the recipe switch `EUROVL_VIDEO_POOL` sets both). See
+[architecture-trace.md](architecture-trace.md#video-tokens-cornerattentionpool-added-2026-10-21-opt-in-untested-in-training).
+
 ### Language backbones
 
 | | EuroLLM-1.7B | Qwen3-1.7B | Tower-Plus-2B |
@@ -156,6 +163,7 @@ silently mistrained.
 | `models/euro_vl/modeling_euro_vl_hf.py` | Hugging Face-side backbone (`EuroVLTextForCausalLM`) |
 | `models/euro_vl/moonvit/` | Vision encoder, image and video processors |
 | `models/euro_vl/rope.py`, `branch_attention.py` | M-RoPE and message-tree attention |
+| `models/euro_vl/corner_attention_pool.py`, `video_pool.py` | Opt-in 3x3 video token pooling and the shared video-path helpers |
 | `models/euro_vl/gemma_euro_vl_*.py` | Gemma2/Tower-Plus backbone arm |
 | `data/energon/euro_vl_task_encoder.py` | Sample encoding, loss mask, packing |
 | `data/energon/euro_vl_energon_provider.py` | Repeat-factor blend from `mixture.yaml` |

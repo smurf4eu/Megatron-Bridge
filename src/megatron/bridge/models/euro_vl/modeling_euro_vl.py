@@ -22,6 +22,7 @@ from megatron.core.transformer.module import MegatronModule
 from torch import Tensor
 
 from megatron.bridge.models.euro_vl.moonvit.modeling_moonvit import MoonVitPretrainedModel
+from megatron.bridge.models.euro_vl.video_pool import build_video_pool, encode_video_frames, video_spatial_merge_size
 from megatron.bridge.models.gpt_provider import GPTModelProvider
 from megatron.bridge.utils.common_utils import (
     hook_hf_module_setattr_for_tp_grad_sync,
@@ -93,6 +94,13 @@ class EuroVLModel(MegatronModule):
             )
             hook_hf_module_setattr_for_tp_grad_sync(self.multi_modal_projector)
 
+            # Opt-in video pooling. Only built when enabled, so a model without it has exactly
+            # the parameter set (and checkpoint layout) it always had.
+            video_pool = getattr(config, "video_pool", None)
+            if video_pool is not None:
+                self.video_pool = build_video_pool(config)
+                hook_hf_module_setattr_for_tp_grad_sync(self.video_pool)
+
         self.language_model = config.provide_language_model(
             pre_process=pre_process, post_process=post_process, vp_stage=vp_stage
         )
@@ -120,6 +128,11 @@ class EuroVLModel(MegatronModule):
         if freeze_vision_projection and hasattr(self, "multi_modal_projector"):
             for p in self.multi_modal_projector.parameters():
                 p.requires_grad = False
+            # The video pool sits between the (frozen or not) tower and the projector; it is
+            # connector-side, so it follows the projector's freeze flag.
+            if hasattr(self, "video_pool"):
+                for p in self.video_pool.parameters():
+                    p.requires_grad = False
 
     def _compute_bidirectional_attention_mask(self, input_ids: torch.Tensor) -> Optional[torch.Tensor]:
         """Build a causal mask with bidirectional attention within each vision block.
@@ -270,8 +283,9 @@ class EuroVLModel(MegatronModule):
                 # per-frame 2D and the video processor packs frames exactly like images, so
                 # expand to per-frame (h, w): t rows of (h, w) per video, in temporal order.
                 frame_hws = torch.repeat_interleave(video_grid_thw[:, 1:], video_grid_thw[:, 0], dim=0)
-                video_features = self.vision_tower(pixel_values_videos, frame_hws)
-                all_video_features = torch.cat(video_features, dim=0).flatten(1)
+                all_video_features = encode_video_frames(
+                    self.vision_tower, pixel_values_videos, frame_hws, getattr(self, "video_pool", None)
+                )
                 projected_videos = self.multi_modal_projector(all_video_features).to(inputs_embeds.dtype)
 
                 special_video_mask = (
@@ -386,6 +400,7 @@ class Qwen3EuroVLModel(EuroVLModel):
             cu_seqlens=cu_seqlens,
             subsegment_ids=tree_ids,
             spatial_merge_size=spatial_merge_size,
+            video_spatial_merge_size=video_spatial_merge_size(self.config, spatial_merge_size),
             image_token_id=self.config.image_token_id,
             video_token_id=self.config.video_token_id,
             vision_start_token_id=self.config.vision_start_token_id,

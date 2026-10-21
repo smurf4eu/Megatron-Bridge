@@ -300,6 +300,100 @@ Every RefCOCO number needs the harness fix `3544afe87` (upstream lmms-eval re-sa
 image at PIL's default q75), otherwise "clean" is really q75. These numbers come from
 `vllm_check.py`, which serves the dataset's own bytes.
 
+## Video tokens: CornerAttentionPool (added 2026-10-21, opt-in, untested in training)
+
+**The constraint.** MoonViT encodes every frame on its own and the 2x2 merge gives one token per
+4 patches, so a frame costs `(h/28)*(w/28)` tokens and the ~7k-token video budget at 8K context
+caps a long clip at 64 frames of about 267x267 px. The 2026-10-16 video gap analysis measured
+that as too little resolution: running iter 18615 at its own training frame policy dropped
+Video-MME from 64.1 to 54.4 and its OCR subset from 70 to 46.
+
+**What the research said.** Only Molmo2 pools video tokens without touching the encoder: a
+Molmo2 `image_pooling_2d` attention pool (query = window mean) over 3x3 windows of raw ViT patches
+for video, 2x2 for images, shared weights; 4x4 windows were worse (QA 64.8 -> 64.3, caption F1
+39.5 -> 37.0). Qwen3-VL and GLM merge two frames with a Conv3d in the patch embedding, which needs
+the encoder retrained. NVILA moved *images* from 2x2 to 3x3 and lost DocVQA 91.1 -> 82.3 before a
+recovery stage, so images stay at 2x2. Published gaps between pooling *operations* at equal token
+counts are 1-2 points (Molmo1 attention vs stacking +0.8, VideoLLaMA2 STC vs 2D pool +0.7), the
+size of this harness's noise floor; spending the budget on frames and resolution matters more
+(LLaVA-Video: 110 frames x 169 tokens beat 32 x 729 at the same budget).
+
+**The design** (`corner_attention_pool.py`, `video_pool.py`; the add-on is off unless
+`video_pool="corner_attention"`):
+
+* **Video only, raw patches.** The vision tower's `patch_embed` and `encoder` are called directly
+  (the stock `forward` is those two steps plus the free-function `patch_merger`), and each 3x3
+  window of the pre-merge patches becomes one token: 9 patches per token, 2.25x fewer tokens than
+  the merge at the same resolution. Images never touch this path.
+* **Four corner queries, glued `[TL | TR | BL | BR]`.** Molmo2's pool gives one 1152-vector per
+  window; the trained projector takes 4608 = four 1152-vectors in the merge's row-major corner
+  order. So each window gets four queries, the means of its four overlapping 2x2 corners, and the
+  four outputs are concatenated in that order. Each projector input block still receives "the
+  patch summary of the corner it was trained on", which is what lets the projector be reused
+  without a warm-up (NVILA needed a recovery stage when the slot contents changed).
+* **Attention over all 9 patches, gated by a learned position bias** `[4 corners, heads, 9]`,
+  initialised 0 on the query's own corner and -8 outside (weight ~8e-5 per outside patch after the softmax). The
+  bias is the only positional signal inside the pool; it can relax so a corner looks across the
+  window. Scores are `q.k / sqrt(head_dim) + bias`, softmax in fp32, 16 heads of 72.
+* **Step 0 is a corner average.** `v_proj = o_proj = I`, `k_proj = 0` (scores come only from the
+  bias), `q_proj` default init so `k_proj` gets a gradient from the first step. Measured on random
+  features: within 5e-3 of the exact corner mean. About 5.3M new parameters.
+* **Processor.** `EuroVLProcessor.from_pretrained(video_merge_kernel_size=3)` (or a `config.json`
+  with `video_pool` set) puts the video processor at `merge_kernel_size=[3,3]`: frames snap to
+  42 px, the pixel budget per token becomes 1764 (so `total_pixels` = 12.3M at 8K), and
+  placeholders are `t*(h//3)*(w//3)`. The image processor keeps `[2,2]`. `get_rope_index` takes
+  `video_spatial_merge_size` so video blocks lay positions on the `h//3 x w//3` grid while images
+  keep `//2`.
+* **Frame policy for the arm** (recipe env `EUROVL_VIDEO_POOL=corner_attention`, which sets the
+  model field and the processor together): minimum 378x378 px per frame (142,884 px = 81 tokens,
+  Molmo2's frame size), `max_frames=128`, fps 1. At 8K the pixel budget binds first: a 180 s clip
+  gets 85 frames at 252x504 (72 tokens each, 6,120 video tokens) against 64 frames at 196x364
+  (91 tokens, 5,824) before. A long-context stage raises `max_frames` with `seq_length`.
+* **Frame planner budgets the real frame size.** A source below the floor is upscaled with each
+  side rounded UP to the 42 px grid, so 320x240 becomes 336x462 = 155,232 px (88 tokens), not
+  142,884 (81): 85 such frames plus their timestamps overran 8K and every low-resolution clip of
+  ~85 s or longer was skipped. `plan_num_frames(native_hw=...)` (fed from the stream's codec
+  size, or the decoded frames) now lowers the count until `n * frame_pixels <= total_pixels`
+  (79 frames for 320x240). Today's 2x2 policy caps at 64 frames far below its budget, so this
+  check does not change it. Headroom is still thin: 85 frames cost ~765 tokens of timestamps
+  and delimiters out of the 15% (1,229 tokens) `budget_fraction` leaves, so a square 180 s clip
+  leaves ~540 tokens for question and answer, and long answers get trimmed by the answer-trim
+  rule. If that shows up in the data, lower `budget_fraction` for the pooled arm.
+
+**Costs (estimates, to be measured in the stage-0 smoke test).** MoonViT costs ~0.82 GFLOP per
+patch and the LLM ~3.7 GFLOP per token, so a video token goes from ~7.0 GFLOP (4 patches) to
+~11.1 GFLOP (9 patches) when the saved tokens are spent on frames and pixels: about +60% on the
+video part of a pack. MoonViT activations for a full video pack grow from ~29 GB to ~66 GB, so
+the pooled arm may need activation checkpointing around the encoder call (from our side, not in
+the vendored encoder).
+
+**Experiment.** Control (model and processor exactly as today) vs CornerAttentionPool, both
+continued from iter 18615 for 1,000 iterations at batch 256 on
+`energon-data/mixture_cap_stage1.yaml` (62 video datasets at their main-mixture repeat factors,
+~75% of tokens; image replay 20%; text 5%; no multi-image; the 16 image datasets added after
+iter 18615 excluded). Primary metric: held-out video answer-token loss through the training path,
+because benchmark noise (~1-1.5 points) is as large as published pooling gaps. Later stages, each
+starting exactly where the previous one ended: CornerAttentionPool-T (previous-frame patch
+difference as an extra, zero-initialised pool input), multi-layer ViT features (Molmo2 uses
+layers -3 and -9), pixel-space static-token pruning.
+
+**Launching the pooled arm.** The pool's tensors exist in no earlier checkpoint. Load it the way
+the control anneal did: `checkpoint.pretrained_checkpoint=.../iter_0018615/` with
+`checkpoint.load=checkpoint.save=<new empty dir>` (weights only, optimizer reset); never point
+`load` at the iter_18615 run, whose distributed-optimizer buckets no longer match with 9 new
+parameters. MCore's default strictness (`assume_ok_unexpected`) raises on a tensor the model
+requests that the checkpoint lacks, so the recipe sets `dist_ckpt_strictness=log_unexpected`
+when `EUROVL_VIDEO_POOL` is on: the "unexpected" warning for `video_pool.*` at step 0 is
+expected and the pool keeps its designed init. On the HF side `_init_weights` does the same
+job: `post_init` and a missing-key `from_pretrained` reset only the pool parameters that were
+not loaded, so an HF pool is never randomly initialised (it was, before the adversarial round
+caught it), and `megatron_to_hf_config` writes the three pool fields so an exported pooled
+checkpoint is not silently read as a 2x2 model.
+
+**Known gap.** The vLLM eval plugin (`evals/vision/vllm_euro_vl`) is image-only; benchmark video
+frames go through the image path, so benchmarks cannot see the pool until the plugin gets a
+video modality path. Not needed for the primary metric.
+
 ## Invariants worth asserting against
 
 1. `EUROLLM_PADDED_VOCAB_SIZE` must stay >= the real vocab and divisible by every TP degree used.
@@ -322,3 +416,10 @@ image at PIL's default q75), otherwise "clean" is really q75. These numbers come
    validation encoder has `jpeg_augment` set. `run_config.yaml` records task encoders by class
    only (`_target_`, no arguments), so the recipe source, not the run config, is the record of
    what a run's encoder did.
+7. The video pool and the video processor must agree. `model.video_pool="corner_attention"`
+   makes the model emit `t*(h//3)*(w//3)` tokens per video; the processor must be built with
+   `video_merge_kernel_size=3` (or from a `config.json` carrying `video_pool`) so it emits that
+   many placeholders and snaps frames to 42 px. A mismatch is not silent in the model
+   (`masked_scatter` raises on the size difference) but is silent in the data: a 2x2 processor
+   with a pooled model packs sequences that can never train. The recipe sets both from one
+   switch (`EUROVL_VIDEO_POOL`); never set `model.video_pool` by CLI override alone.

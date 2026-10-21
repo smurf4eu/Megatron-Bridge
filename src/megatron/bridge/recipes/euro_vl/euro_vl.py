@@ -700,6 +700,7 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         FileNotFoundError: If the Qwen3 PA checkpoint is missing.
     """
     from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder, JpegAugmentConfig
+    from megatron.bridge.models.euro_vl.euro_vl_processor import Qwen3EuroVLProcessor
 
     cfg = _build_qwen3_base_sft_config()
 
@@ -751,6 +752,32 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # without it); the encoder object is built here, so CLI overrides cannot reach it.
     jpeg_prob = float(os.environ.get("EUROVL_JPEG_AUG_PROB", "0.5"))
     processor = cfg.dataset.task_encoder.processor
+    # Opt-in video pooling (CornerAttentionPool, docs/models/euro_vl/architecture-trace.md). Off by
+    # default: EUROVL_VIDEO_POOL unset keeps the model and processor exactly as they are. Set to
+    # "corner_attention" to pool video frames 3x3 over raw patches; the model field and the
+    # processor's video merge must change together (placeholder count == pooled token count), so
+    # both are set here rather than through separate CLI overrides. The frame policy then follows
+    # Molmo2: a 378x378 minimum per frame (142,884 px = 81 tokens) and up to 128 frames (at 8K the
+    # pixel budget binds first, at ~86 frames). Images keep their 2x2 path untouched.
+    video_pool = os.environ.get("EUROVL_VIDEO_POOL") or None
+    if video_pool is not None:
+        from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
+
+        # Fail at config time, not after the Slurm allocation when the model is built.
+        if video_pool not in VIDEO_POOLS:
+            raise ValueError(f"EUROVL_VIDEO_POOL={video_pool!r}; expected one of {VIDEO_POOLS} or unset")
+        cfg.model.video_pool = video_pool
+        # The pool's tensors exist in no earlier checkpoint. MCore's default strictness
+        # (assume_ok_unexpected) raises on a tensor the model requests that the checkpoint lacks;
+        # log_unexpected logs it and leaves the pool at its designed init instead.
+        cfg.checkpoint.dist_ckpt_strictness = "log_unexpected"
+        processor = Qwen3EuroVLProcessor.from_pretrained(
+            QWEN3_EUROVL_HF,
+            seq_length=seq_length,
+            video_merge_kernel_size=cfg.model.video_merge_kernel_size,
+            min_pixels=142_884,
+            max_frames=128,
+        )
     cfg.dataset.task_encoder = EuroVLTaskEncoder(
         processor=processor,
         seq_length=seq_length,

@@ -608,8 +608,23 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         if fps is None:
             raise ValueError("auto-decoded video has no fps for timestamps; use auto_decode=False")
         duration = total / float(fps)
-        idxs = vp.sample_frame_indices(duration, total)
+        native_hw = self._native_hw(frames[0]) if total > 0 else None
+        idxs = vp.sample_frame_indices(duration, total, native_hw=native_hw)
         return [self._frame_to_pil(frames[i]) for i in idxs], [i / float(fps) for i in idxs]
+
+    @staticmethod
+    def _native_hw(frame) -> Optional[tuple[int, int]]:
+        """``(height, width)`` of one pre-decoded frame, for the frame planner's budget check."""
+        if isinstance(frame, Image.Image):
+            return (frame.height, frame.width)
+        if isinstance(frame, torch.Tensor) and frame.ndim == 3:
+            # energon VideoData frames are [C, H, W]; torchvision vframes are [H, W, C].
+            return (
+                (int(frame.shape[1]), int(frame.shape[2]))
+                if frame.shape[0] in (1, 3, 4)
+                else (int(frame.shape[0]), int(frame.shape[1]))
+            )
+        return None
 
     def _reencode_images(self, imgs: list, key: str) -> list:
         """Apply ``self.jpeg_augment`` to each still image of one sample.

@@ -61,6 +61,11 @@ class EuroVLConfig(PretrainedConfig):
         video_token_id: Placeholder token id for video frames.
         tie_word_embeddings: Whether to tie input/output embeddings. EuroLLM ships
             untied, so this defaults to False.
+        video_pool: Optional video token pooling, ``"corner_attention"`` or ``None`` (the
+            stock 2x2 merge, the default). Images are never pooled.
+        video_merge_kernel_size: Pooling window side on the video path (3), used by the
+            processor to size per-frame placeholders when ``video_pool`` is set.
+        video_pool_num_heads: Attention heads of the video pool.
     """
 
     model_type = "euro_vl"
@@ -78,6 +83,9 @@ class EuroVLConfig(PretrainedConfig):
         vision_pad_token_id: int = 128003,
         video_token_id: int = 128004,
         tie_word_embeddings: bool = False,
+        video_pool: str | None = None,
+        video_merge_kernel_size: int = 3,
+        video_pool_num_heads: int = 16,
         **kwargs,
     ):
         # Vision sub-config (dict -> object, or default MoonViT-SO-400M).
@@ -109,5 +117,11 @@ class EuroVLConfig(PretrainedConfig):
         self.vision_end_token_id = vision_end_token_id
         self.vision_pad_token_id = vision_pad_token_id
         self.video_token_id = video_token_id
+
+        # Opt-in video pooling; None keeps the stock 2x2 merge on video frames (see
+        # corner_attention_pool.py). The processor reads these to size video placeholders.
+        self.video_pool = video_pool
+        self.video_merge_kernel_size = video_merge_kernel_size
+        self.video_pool_num_heads = video_pool_num_heads
 
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)

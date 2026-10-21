@@ -29,7 +29,9 @@ live at separate paths — so ``from_pretrained`` takes both paths explicitly.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from typing import Optional, Union
 
 import numpy as np
@@ -43,6 +45,43 @@ from megatron.bridge.models.euro_vl.utils import format_timestamp
 
 
 logger = logging.getLogger(__name__)
+
+
+def _video_merge_from_config(path: str) -> Optional[int]:
+    """The video merge window a checkpoint's ``config.json`` asks for, or ``None`` (keep the image merge).
+
+    Only a model with ``video_pool`` set changes the video path; its ``video_merge_kernel_size``
+    is the pooling window. A directory without ``config.json`` is a processor-only scaffold and
+    keeps the default; an unreadable or inconsistent config is an error, never a silent default
+    (a pooled checkpoint served with the 2x2 merge would pack sequences the model cannot use).
+
+    Raises:
+        ValueError: If ``config.json`` is not valid JSON, names an unknown ``video_pool``, or sets
+            ``video_pool`` without a valid ``video_merge_kernel_size``.
+    """
+    from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
+
+    config_path = os.path.join(path, "config.json")
+    try:
+        with open(config_path) as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        return None
+    except ValueError as exc:
+        raise ValueError(f"{config_path} is not valid JSON: {exc}") from exc
+    if not isinstance(config, dict) or config.get("video_pool") is None:
+        return None
+    if config["video_pool"] not in VIDEO_POOLS:
+        raise ValueError(f"{config_path}: unknown video_pool {config['video_pool']!r}; expected one of {VIDEO_POOLS}")
+    merge = config.get("video_merge_kernel_size")
+    _check_video_merge(merge, f"{config_path} video_merge_kernel_size")
+    return int(merge)
+
+
+def _check_video_merge(value, what: str) -> None:
+    """Reject anything but a positive int (bools and floats included) as a video merge window."""
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        raise ValueError(f"{what} must be a positive int, got {value!r}")
 
 
 class EuroVLProcessor(ProcessorMixin):
@@ -97,6 +136,7 @@ class EuroVLProcessor(ProcessorMixin):
         max_pixels: int = 802_816,
         seq_length: Optional[int] = None,
         budget_fraction: float = 0.85,
+        video_merge_kernel_size: Optional[int] = None,
     ) -> "EuroVLProcessor":
         """Build the processor from a single EuroVL checkpoint directory.
 
@@ -118,6 +158,12 @@ class EuroVLProcessor(ProcessorMixin):
                 matching the model's actual context length. If ``None``, keeps
                 ``MoonViTVideoProcessor``'s built-in default (equivalent to seq_length=8192).
             budget_fraction: Fraction of ``seq_length`` the video budget may spend (see above).
+            video_merge_kernel_size: Patches per token side on the VIDEO path. ``None`` (default)
+                reads the checkpoint's ``config.json``: a model with ``video_pool`` set uses its
+                ``video_merge_kernel_size`` (3 for CornerAttentionPool), any other model keeps the
+                image merge (2). The value must match the model's video path, since it sets the
+                per-frame placeholder count, the pixel budget per token and the frame-size snap
+                (``patch_size * merge``). Images are never affected.
         """
         from transformers import AutoTokenizer
 
@@ -132,6 +178,13 @@ class EuroVLProcessor(ProcessorMixin):
         # Load the video processor then set attributes directly — passing them through
         # from_pretrained would trip BaseImageProcessor's unknown-kwarg warning.
         video_processor = MoonViTVideoProcessor.from_pretrained(path)
+        # Set the video merge FIRST: total_pixels below is budgeted in pixels per token, which
+        # scales with the merge window squared (28 px -> 784 px/token; 42 px -> 1764 px/token).
+        if video_merge_kernel_size is None:
+            video_merge_kernel_size = _video_merge_from_config(path)
+        if video_merge_kernel_size is not None:
+            _check_video_merge(video_merge_kernel_size, "video_merge_kernel_size")
+            video_processor.merge_kernel_size = [video_merge_kernel_size, video_merge_kernel_size]
         video_processor.fps = fps
         video_processor.min_frames = min_frames
         video_processor.max_frames = max_frames
@@ -147,13 +200,14 @@ class EuroVLProcessor(ProcessorMixin):
                 video_processor._merge_factor**2,
             )
         logger.info(
-            "Video smart-resize policy: fps=%.2f frames=[%d,%d] pixels=[%d,%d] total_pixels=%d",
+            "Video smart-resize policy: fps=%.2f frames=[%d,%d] pixels=[%d,%d] total_pixels=%d merge=%s",
             fps,
             min_frames,
             max_frames,
             min_pixels,
             max_pixels,
             video_processor.total_pixels,
+            video_processor.merge_kernel_size,
         )
         tokenizer = AutoTokenizer.from_pretrained(path)
         if chat_template is None:

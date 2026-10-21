@@ -43,6 +43,7 @@ def _document_positions(
     video_index: int,
     *,
     spatial_merge_size: int,
+    video_spatial_merge_size: Optional[int] = None,
     image_token_id: int,
     video_token_id: int,
     vision_start_token_id: int,
@@ -62,7 +63,9 @@ def _document_positions(
         video_grid_thw: ``[num_videos, 3]`` patch grids for all videos.
         image_index: Running index into ``image_grid_thw`` (images already consumed).
         video_index: Running index into ``video_grid_thw``.
-        spatial_merge_size: MoonViT spatial merge factor (2 for EuroVL).
+        spatial_merge_size: Patches per token side for images.
+        video_spatial_merge_size: Patches per token side for video frames (the pooling window
+            when a video pool is on); ``None`` means the same as ``spatial_merge_size``.
         image_token_id: Placeholder token id for image patches.
         video_token_id: Placeholder token id for video frames.
         vision_start_token_id: Delimiter opening a vision block.
@@ -81,6 +84,8 @@ def _document_positions(
     llm_pos_ids_list: list[torch.Tensor] = []
     st = 0
     remain_images, remain_videos = image_nums, video_nums
+    if video_spatial_merge_size is None:
+        video_spatial_merge_size = spatial_merge_size
     for _ in range(image_nums + video_nums):
         ed_image = (
             input_tokens.index(image_token_id, st)
@@ -97,14 +102,16 @@ def _document_positions(
             image_index += 1
             remain_images -= 1
             ed = ed_image
+            merge = spatial_merge_size
         else:
             t, h, w = video_grid_thw[video_index]
             video_index += 1
             remain_videos -= 1
             ed = ed_video
+            merge = video_spatial_merge_size
         llm_grid_t = int(t)
-        llm_grid_h = int(h) // spatial_merge_size
-        llm_grid_w = int(w) // spatial_merge_size
+        llm_grid_h = int(h) // merge
+        llm_grid_w = int(w) // merge
         text_len = ed - st
 
         st_idx = int(llm_pos_ids_list[-1].max()) + 1 if len(llm_pos_ids_list) > 0 else 0
@@ -161,6 +168,7 @@ def get_rope_index(
     subsegment_ids: Optional[torch.Tensor] = None,
     *,
     spatial_merge_size: int = 2,
+    video_spatial_merge_size: Optional[int] = None,
     image_token_id: int = 128000,
     video_token_id: int = 128004,
     vision_start_token_id: int = 128001,
@@ -194,6 +202,8 @@ def get_rope_index(
             so a branch sees the positions it would have had on its own. Requires ``cu_seqlens``
             (message-tree samples always arrive packed).
         spatial_merge_size: MoonViT spatial merge factor (2 for EuroVL).
+        video_spatial_merge_size: Patches per token side on the video path, when it differs
+            from ``spatial_merge_size`` (3 with CornerAttentionPool). ``None``: same as images.
         image_token_id: Image placeholder token id.
         video_token_id: Video placeholder token id.
         vision_start_token_id: Vision-block start delimiter token id.
@@ -223,6 +233,7 @@ def get_rope_index(
             img_idx,
             vid_idx,
             spatial_merge_size=spatial_merge_size,
+            video_spatial_merge_size=video_spatial_merge_size,
             image_token_id=image_token_id,
             video_token_id=video_token_id,
             vision_start_token_id=vision_start_token_id,

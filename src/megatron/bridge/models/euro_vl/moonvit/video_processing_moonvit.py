@@ -122,12 +122,18 @@ class MoonViTVideoProcessor(MoonViTImageProcessor):
         """Pixels per LLM token side (patch_size * merge_kernel_size), e.g. 14*2 = 28."""
         return int(self.patch_size) * int(self.merge_kernel_size[0])
 
-    def plan_num_frames(self, duration: float, total_frames: int) -> int:
+    def plan_num_frames(self, duration: float, total_frames: int, native_hw: Optional[tuple[int, int]] = None) -> int:
         """fps-driven frame count for a clip, clamped to bounds and the pixel budget.
 
         Args:
             duration: Clip duration in seconds.
             total_frames: Total decodable frames in the clip (can't sample more than this).
+            native_hw: The clip's native ``(height, width)`` in pixels, when known. With it the
+                count is checked against the frame size the resize will really produce: a frame
+                below ``min_pixels`` is upscaled with each side rounded UP to the grid, so it can
+                land above ``total_pixels / n`` (e.g. 320x240 -> 336x462 = 155,232 px against a
+                142,884 floor), and ``n`` such frames would overrun the budget and the sequence
+                length. The count is lowered until ``n * frame_pixels <= total_pixels``.
         """
         if total_frames <= 0:
             raise ValueError("total_frames must be positive")
@@ -136,8 +142,23 @@ class MoonViTVideoProcessor(MoonViTImageProcessor):
         # Budget ceiling: sampling more frames than total_pixels/min_pixels affords is pointless
         # — per_frame_cap_pixels would just clamp back down to min_pixels anyway.
         budget_ceiling = max(1, self.total_pixels // self.min_pixels)
-        n = min(n, budget_ceiling, total_frames)
-        return max(1, n)
+        n = max(1, min(n, budget_ceiling, total_frames))
+        if native_hw is not None:
+            h, w = int(native_hw[0]), int(native_hw[1])
+            if h <= 0 or w <= 0:
+                raise ValueError(f"native_hw must be positive, got {native_hw}")
+            while n > 1:
+                new_h, new_w = _smart_resize(
+                    h,
+                    w,
+                    factor=self._merge_factor,
+                    min_pixels=self.min_pixels,
+                    max_pixels=self.per_frame_cap_pixels(n),
+                )
+                if n * new_h * new_w <= self.total_pixels:
+                    break
+                n -= 1
+        return n
 
     def per_frame_cap_pixels(self, n: int) -> int:
         """Per-frame pixel cap that spends ``total_pixels`` evenly across ``n`` frames.
@@ -150,13 +171,16 @@ class MoonViTVideoProcessor(MoonViTImageProcessor):
         target = self.total_pixels // n
         return max(self.min_pixels, min(self.max_pixels, target))
 
-    def sample_frame_indices(self, duration: float, total: int) -> list[int]:
+    def sample_frame_indices(
+        self, duration: float, total: int, native_hw: Optional[tuple[int, int]] = None
+    ) -> list[int]:
         """``plan_num_frames``-many uniformly-spaced frame indices in ``[0, total)`` (sorted, deduped).
 
         Used for video items that arrive already decoded (e.g. energon auto-decode) — the caller
-        has all ``total`` frames in hand and just needs to know which ones to keep.
+        has all ``total`` frames in hand and just needs to know which ones to keep. Pass the
+        frames' ``(height, width)`` as ``native_hw`` so the budget check sees the real frame size.
         """
-        n = self.plan_num_frames(duration, total)
+        n = self.plan_num_frames(duration, total, native_hw=native_hw)
         if n >= total:
             return list(range(total))
         return sorted(set(np.linspace(0, total - 1, n).round().astype(int).tolist()))
@@ -192,7 +216,9 @@ class MoonViTVideoProcessor(MoonViTImageProcessor):
             else:
                 logger.warning("stream.average_rate not found; using default total_frames=10**9")
                 total = 10**9
-            n = self.plan_num_frames(duration, total)
+            codec = stream.codec_context
+            native_hw = (codec.height, codec.width) if codec.height and codec.width else None
+            n = self.plan_num_frames(duration, total, native_hw=native_hw)
 
             # Uniformly-spaced target times across the clip (frame-accurate: decode fwd to >= t).
             times = [duration / 2.0] if n == 1 else [i * duration / (n - 1) for i in range(n)]

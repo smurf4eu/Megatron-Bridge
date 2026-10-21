@@ -33,7 +33,9 @@ from transformers.modeling_utils import PreTrainedModel
 from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLTextModel
 
 from megatron.bridge.models.euro_vl.configuration_euro_vl import EuroVLConfig
+from megatron.bridge.models.euro_vl.corner_attention_pool import CornerAttentionPool
 from megatron.bridge.models.euro_vl.moonvit.modeling_moonvit import MoonVitPretrainedModel
+from megatron.bridge.models.euro_vl.video_pool import build_video_pool, encode_video_frames, video_spatial_merge_size
 
 
 # Supported LLM backbones, keyed by ``text_config.model_type`` -> whether the backbone has
@@ -180,11 +182,45 @@ class EuroVLForConditionalGeneration(PreTrainedModel, GenerationMixin):
         super().__init__(config)
         self.vision_tower = MoonVitPretrainedModel(config.vision_config)
         self.multi_modal_projector = EuroVLMultiModalProjector(config)
+        # Opt-in video pooling (same module and name as the Megatron model, so weights map 1:1).
+        if getattr(config, "video_pool", None) is not None:
+            self.video_pool = build_video_pool(config)
+            for child in self.video_pool.children():
+                child._euro_vl_pool_child = True  # initialised by the pool, see _init_weights
         self.language_model = EuroVLTextForCausalLM(config.text_config)
         # Cached per-batch M-RoPE delta from the last full position-id computation; see
         # `_compute_position_ids`. Mirrors `Qwen2VLModel.rope_deltas`.
         self._rope_deltas = None
         self.post_init()
+
+    def _init_weights(self, module: nn.Module) -> None:
+        """Keep the video pool's own init for whatever was not loaded from a checkpoint.
+
+        ``post_init`` (and ``from_pretrained`` for keys missing from a checkpoint) walks every
+        module and applies the generic HF init, which would overwrite the pool's identity /
+        zero / corner-bias start with random Linear weights and leave its raw ``pos_bias``
+        parameter untouched (uninitialised memory on a missing key). transformers flags each
+        loaded parameter with ``_is_hf_initialized``; the pool's parameters without the flag are
+        reset to the designed start, loaded ones are kept, and the pool's own submodules are
+        skipped (``nn.Module.apply`` visits them before the pool).
+        """
+        if isinstance(module, CornerAttentionPool):
+            loaded = {
+                name: p.detach().clone()
+                for name, p in module.named_parameters()
+                if getattr(p, "_is_hf_initialized", False)
+            }
+            if len(loaded) < len(list(module.parameters())):
+                module.reset_parameters()
+                with torch.no_grad():
+                    for name, value in loaded.items():
+                        module.get_parameter(name).copy_(value)
+            for p in module.parameters():
+                p._is_hf_initialized = True
+        elif getattr(module, "_euro_vl_pool_child", False):
+            return
+        else:
+            super()._init_weights(module)
 
     # ------------------------------------------------------------------
     # Embedding plumbing (delegate to the language model)
@@ -232,7 +268,11 @@ class EuroVLForConditionalGeneration(PreTrainedModel, GenerationMixin):
         for t, h, w in video_grid_thw.tolist():
             frame_grids.extend([[h, w]] * t)
         frame_grid_hws = torch.tensor(frame_grids, dtype=video_grid_thw.dtype, device=video_grid_thw.device)
-        return self._encode(pixel_values_videos, frame_grid_hws)
+        vision_dtype = next(self.vision_tower.parameters()).dtype
+        features = encode_video_frames(
+            self.vision_tower, pixel_values_videos.to(vision_dtype), frame_grid_hws, getattr(self, "video_pool", None)
+        )
+        return self.multi_modal_projector(features)
 
     def forward(
         self,
@@ -332,6 +372,7 @@ class EuroVLForConditionalGeneration(PreTrainedModel, GenerationMixin):
                 video_grid_thw=video_grid_thw,
                 attention_mask=attention_mask,
                 spatial_merge_size=spatial_merge_size,
+                video_spatial_merge_size=video_spatial_merge_size(self.config, spatial_merge_size),
                 image_token_id=self.config.image_token_id,
                 video_token_id=self.config.video_token_id,
                 vision_start_token_id=self.config.vision_start_token_id,

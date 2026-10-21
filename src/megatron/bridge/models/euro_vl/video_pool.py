@@ -1,0 +1,96 @@
+# Copyright (c) 2026, NVIDIA CORPORATION.  All rights reserved.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Shared video-path helpers for the Megatron and HF EuroVL models.
+
+Both models encode video the same way, so the choice "stock 2x2 merge or an opt-in pool" lives
+here once. The config object may be a Megatron provider or an HF ``EuroVLConfig``; both carry
+``video_pool`` / ``video_merge_kernel_size`` / ``video_pool_num_heads`` (absent on older configs,
+which means off).
+"""
+
+from typing import Any, Optional
+
+import torch
+import torch.nn as nn
+
+from megatron.bridge.models.euro_vl.corner_attention_pool import CornerAttentionPool
+
+
+VIDEO_POOL_CORNER_ATTENTION = "corner_attention"
+VIDEO_POOLS = (VIDEO_POOL_CORNER_ATTENTION,)
+
+
+def build_video_pool(config: Any) -> nn.Module:
+    """Build the video pooling module named by ``config.video_pool``.
+
+    Args:
+        config: Provider or HF config with ``video_pool`` set, ``vision_config.hidden_size``,
+            ``video_merge_kernel_size`` and ``video_pool_num_heads``.
+
+    Raises:
+        ValueError: If ``video_pool`` names an unknown pool, or the pooled width does not match
+            ``projector_input_dim`` (the projector is reused unchanged, so it must).
+    """
+    kind = config.video_pool
+    if kind not in VIDEO_POOLS:
+        raise ValueError(f"unknown video_pool {kind!r}; expected one of {VIDEO_POOLS}")
+    hidden = int(config.vision_config.hidden_size)
+    pool = CornerAttentionPool(
+        dim=hidden,
+        num_heads=int(config.video_pool_num_heads),
+        window=int(config.video_merge_kernel_size),
+    )
+    out_dim = pool.num_corners * hidden
+    if out_dim != int(config.projector_input_dim):
+        raise ValueError(
+            f"video_pool output width {out_dim} != projector_input_dim {config.projector_input_dim}; "
+            "the pool must feed the existing projector"
+        )
+    return pool
+
+
+def video_spatial_merge_size(config: Any, spatial_merge_size: int) -> int:
+    """Patches per token side on the video path: the pool window when a pool is on, else the merge."""
+    if getattr(config, "video_pool", None) is None:
+        return spatial_merge_size
+    return int(config.video_merge_kernel_size)
+
+
+def encode_video_frames(
+    vision_tower: nn.Module,
+    pixel_values_videos: torch.Tensor,
+    frame_hws: torch.Tensor,
+    video_pool: Optional[nn.Module],
+) -> torch.Tensor:
+    """Encode packed video frames into projector-ready rows ``[tokens, projector_input_dim]``.
+
+    Without a pool this is the stock path: MoonViT's forward, whose last step is the 2x2
+    merge, flattened to ``4 * hidden``. With a pool, the merge is skipped — the tower's
+    ``patch_embed`` and ``encoder`` are called directly (the merge is a free function applied
+    last in ``forward``, so this is the same computation minus that step) — and the pool
+    turns the raw patches into ``4 * hidden`` rows.
+
+    Args:
+        vision_tower: The vendored ``MoonVitPretrainedModel``.
+        pixel_values_videos: Packed frame patches, frame-major.
+        frame_hws: Per-frame patch grid ``[F, 2]``.
+        video_pool: The pooling module, or ``None`` for the stock merge.
+    """
+    if video_pool is None:
+        features = vision_tower(pixel_values_videos, frame_hws)
+        return torch.cat(features, dim=0).flatten(1)
+    hidden_states = vision_tower.patch_embed(pixel_values_videos, frame_hws)
+    hidden_states = vision_tower.encoder(hidden_states, frame_hws)
+    return video_pool(hidden_states, frame_hws)

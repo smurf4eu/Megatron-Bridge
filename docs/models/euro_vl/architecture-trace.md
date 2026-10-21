@@ -346,19 +346,22 @@ size of this harness's noise floor; spending the budget on frames and resolution
   keep `//2`.
 * **Frame policy for the arm** (recipe env `EUROVL_VIDEO_POOL=corner_attention`, which sets the
   model field and the processor together): minimum 378x378 px per frame (142,884 px = 81 tokens,
-  Molmo2's frame size), `max_frames=128`, fps 1. At 8K the pixel budget binds first: a 180 s clip
-  gets 85 frames at 252x504 (72 tokens each, 6,120 video tokens) against 64 frames at 196x364
-  (91 tokens, 5,824) before. A long-context stage raises `max_frames` with `seq_length`.
+  Molmo2's frame size), the control's `max_frames=64`, fps 1. Same frames as the control, so the
+  saved tokens all go to per-frame resolution: a 180 s 720p clip gets 64 frames at 2.25x the
+  pixels of the 2x2 policy at about the same token count. The first design let the 8K pixel
+  budget reach ~85 frames (`max_frames=128`); the stage-0 loader dry run showed that crowded
+  out text (below), so the cap was set back to 64. A long-context stage raises `max_frames` with
+  `seq_length`.
 * **Frame planner budgets the real frame size.** A source below the floor is upscaled with each
   side rounded UP to the 42 px grid, so 320x240 becomes 336x462 = 155,232 px (88 tokens), not
   142,884 (81): 85 such frames plus their timestamps overran 8K and every low-resolution clip of
   ~85 s or longer was skipped. `plan_num_frames(native_hw=...)` (fed from the stream's codec
   size, or the decoded frames) now lowers the count until `n * frame_pixels <= total_pixels`
   (79 frames for 320x240). Today's 2x2 policy caps at 64 frames far below its budget, so this
-  check does not change it. Headroom is still thin: 85 frames cost ~765 tokens of timestamps
-  and delimiters out of the 15% (1,229 tokens) `budget_fraction` leaves, so a square 180 s clip
-  leaves ~540 tokens for question and answer, and long answers get trimmed by the answer-trim
-  rule. If that shows up in the data, lower `budget_fraction` for the pooled arm.
+  check does not change it. At 85 frames the headroom was too thin: timestamps and delimiters
+  cost ~765 of the 1,229 tokens `budget_fraction` leaves, and on 300 packs of the stage-1
+  mixture the pooled arm dropped 197 of 569 message-tree QA branches against the control's 59
+  of 181 (supervised video tokens 109k vs 188k). Capping at 64 frames removes that pressure.
 
 **Costs (estimates, to be measured in the stage-0 smoke test).** MoonViT costs ~0.82 GFLOP per
 patch and the LLM ~3.7 GFLOP per token, so a video token goes from ~7.0 GFLOP (4 patches) to

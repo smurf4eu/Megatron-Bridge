@@ -756,9 +756,12 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # default: EUROVL_VIDEO_POOL unset keeps the model and processor exactly as they are. Set to
     # "corner_attention" to pool video frames 3x3 over raw patches; the model field and the
     # processor's video merge must change together (placeholder count == pooled token count), so
-    # both are set here rather than through separate CLI overrides. The frame policy then follows
-    # Molmo2: a 378x378 minimum per frame (142,884 px = 81 tokens) and up to 128 frames (at 8K the
-    # pixel budget binds first, at ~86 frames). Images keep their 2x2 path untouched.
+    # both are set here rather than through separate CLI overrides. Frame policy: a 378x378 minimum
+    # per frame (142,884 px = 81 tokens, Molmo2's frame size) and the control's 64-frame cap, so
+    # the pooled arm samples the same frames and spends the saved tokens on per-frame resolution.
+    # Letting it reach the ~85 frames the 8K budget allows crowded out the text: in the 1-node
+    # smoke's loader dry run it trimmed 3x the message-tree QA branches and lost 42% of the
+    # supervised video tokens. Images keep their 2x2 path untouched.
     video_pool = os.environ.get("EUROVL_VIDEO_POOL") or None
     if video_pool is not None:
         from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
@@ -776,7 +779,7 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
             seq_length=seq_length,
             video_merge_kernel_size=cfg.model.video_merge_kernel_size,
             min_pixels=142_884,
-            max_frames=128,
+            max_frames=64,
         )
     cfg.dataset.task_encoder = EuroVLTaskEncoder(
         processor=processor,

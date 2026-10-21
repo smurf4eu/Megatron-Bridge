@@ -24,6 +24,7 @@ from typing import Any, Optional
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint
 
 from megatron.bridge.models.euro_vl.corner_attention_pool import CornerAttentionPool
 
@@ -80,7 +81,8 @@ def encode_video_frames(
     merge, flattened to ``4 * hidden``. With a pool, the merge is skipped — the tower's
     ``patch_embed`` and ``encoder`` are called directly (the merge is a free function applied
     last in ``forward``, so this is the same computation minus that step) — and the pool
-    turns the raw patches into ``4 * hidden`` rows.
+    turns the raw patches into ``4 * hidden`` rows. While training (grad enabled and the tower
+    in train mode) the pooled path recomputes each encoder block in backward; see ``_encode``.
 
     Args:
         vision_tower: The vendored ``MoonVitPretrainedModel``.
@@ -92,5 +94,36 @@ def encode_video_frames(
         features = vision_tower(pixel_values_videos, frame_hws)
         return torch.cat(features, dim=0).flatten(1)
     hidden_states = vision_tower.patch_embed(pixel_values_videos, frame_hws)
-    hidden_states = vision_tower.encoder(hidden_states, frame_hws)
+    recompute = torch.is_grad_enabled() and vision_tower.training
+    hidden_states = _encode(vision_tower.encoder, hidden_states, frame_hws, recompute_blocks=recompute)
     return video_pool(hidden_states, frame_hws)
+
+
+def _encode(
+    encoder: nn.Module, hidden_states: torch.Tensor, grid_hws: torch.Tensor, *, recompute_blocks: bool
+) -> torch.Tensor:
+    """MoonViT's encoder, optionally recomputing each block in the backward pass.
+
+    The pooled path feeds the encoder 9 patches per LLM token instead of 4, so a full video pack
+    holds ~2.25x the patches. Keeping every block's activations for backward needs ~66 GB for an
+    8K pack, which ran the 1-node smoke out of memory (job 2439073). With ``recompute_blocks`` only
+    each block's input is kept (27 x patches x hidden, ~4 GB) and one block is recomputed at a time.
+    Numerically identical; costs one extra encoder forward.
+
+    Without recompute this is ``encoder(hidden_states, grid_hws)``. With it, the loop below is the
+    same as ``MoonVitEncoder.forward`` (vendored, deliberately not edited) with each block wrapped
+    in ``torch.utils.checkpoint``; ``test_video_pool.py`` asserts the two agree, so a change to the
+    vendored loop fails a test instead of drifting silently.
+    """
+    if not recompute_blocks:
+        return encoder(hidden_states, grid_hws)
+    rope_freqs_cis = encoder.rope_2d.get_freqs_cis(grid_hws=grid_hws)
+    lengths = torch.cat(
+        (torch.zeros(1, device=hidden_states.device, dtype=grid_hws.dtype), grid_hws[:, 0] * grid_hws[:, 1])
+    )
+    cu_seqlens = lengths.cumsum(dim=0, dtype=torch.int32)
+    for block in encoder.blocks:
+        hidden_states = torch.utils.checkpoint.checkpoint(
+            block, hidden_states, cu_seqlens, rope_freqs_cis=rope_freqs_cis, use_reentrant=False
+        )
+    return encoder.final_layernorm(hidden_states)

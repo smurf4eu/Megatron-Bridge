@@ -132,6 +132,54 @@ class TestEncodeVideoFrames:
         torch.testing.assert_close(got, ref)
         assert got.shape == (2 * 2 * 3, 4 * VIT_HIDDEN)
 
+    def test_recomputed_encoder_matches_the_vendored_forward(self):
+        """The per-block checkpointed loop must equal MoonVitEncoder.forward, values and grads."""
+        from megatron.bridge.models.euro_vl.video_pool import _encode
+
+        torch.manual_seed(0)
+        tower = MoonVitPretrainedModel(_vision_config()).train()
+        pixels = _frames(2, 6, 9)
+        grid = torch.tensor([[6, 9], [6, 9]])
+        hidden = tower.patch_embed(pixels, grid)
+        ref = tower.encoder(hidden, grid)
+        ref.pow(2).sum().backward()
+        ref_grads = {n: p.grad.clone() for n, p in tower.encoder.named_parameters()}
+        tower.zero_grad()
+        hidden = tower.patch_embed(pixels, grid)
+        out = _encode(tower.encoder, hidden, grid, recompute_blocks=True)
+        torch.testing.assert_close(out, ref)
+        out.pow(2).sum().backward()
+        for n, p in tower.encoder.named_parameters():
+            torch.testing.assert_close(p.grad, ref_grads[n], msg=n)
+
+    def test_recompute_only_while_training(self):
+        """encode_video_frames recomputes in train mode with grad on, never at eval."""
+        torch.manual_seed(0)
+        tower = MoonVitPretrainedModel(_vision_config())
+        pool = build_video_pool(_euro_vl_config("corner_attention"))
+        pixels, grid = _frames(1, 6, 9), torch.tensor([[6, 9]])
+        calls = []
+        orig = torch.utils.checkpoint.checkpoint
+
+        def spy(*args, **kwargs):
+            calls.append(1)
+            return orig(*args, **kwargs)
+
+        torch.utils.checkpoint.checkpoint = spy
+        try:
+            tower.train()
+            encode_video_frames(tower, pixels, grid, pool)
+            assert len(calls) == len(tower.encoder.blocks)
+            calls.clear()
+            tower.eval()
+            encode_video_frames(tower, pixels, grid, pool)
+            with torch.no_grad():
+                tower.train()
+                encode_video_frames(tower, pixels, grid, pool)
+            assert calls == []
+        finally:
+            torch.utils.checkpoint.checkpoint = orig
+
     def test_pooled_path_rejects_a_2x2_sized_grid(self):
         tower = MoonVitPretrainedModel(_vision_config()).eval()
         pool = build_video_pool(_euro_vl_config("corner_attention"))

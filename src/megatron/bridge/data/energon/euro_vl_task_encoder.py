@@ -466,6 +466,11 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         jpeg_augment: Re-encode still images at random JPEG qualities (``JpegAugmentConfig``).
             Training only: build the validation encoder without it (``EuroVLEnergonProvider``
             refuses an augmented validation split). ``None`` leaves every image as stored.
+        pixel_dtype: Store ``pixel_values`` / ``pixel_values_videos`` in this dtype as soon as the
+            processor returns them. Pass the vision tower's dtype: the model casts to it first
+            thing anyway, so the values it sees are identical, while each sample waiting in a
+            worker's packing buffer takes half the host memory of the processor's float32.
+            ``None`` keeps the processor's dtype.
     """
 
     def __init__(
@@ -478,6 +483,7 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         min_answer_tokens_after_trim: int | None = None,
         supervise_turn_end: bool = True,
         jpeg_augment: JpegAugmentConfig | None = None,
+        pixel_dtype: torch.dtype | None = None,
     ) -> None:
         # EuroVLProcessor returns pixel_values + image_grid_thw for images and
         # pixel_values_videos + video_grid_thw for videos; capture all four so
@@ -530,6 +536,21 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         # method is picklable (the encoder itself is sent to dataloader workers).
         self.cookers = [Cooker(cook=self._cook)]
         self._warned_unpacked_trees = False
+        self.pixel_dtype = pixel_dtype
+
+    def _collect_visual_tensors(self, proc_output: Dict[str, Any]) -> Dict[str, torch.Tensor]:
+        """Collect the visual tensors, storing pixels in ``self.pixel_dtype`` when it is set.
+
+        Encoded samples wait in each worker's packing buffer (256 per worker in the SFT recipe).
+        At float32 the CornerAttentionPool arm's video samples filled a node's ~480 GB of host
+        memory (job 2454657); bf16 halves it.
+        """
+        visual_tensors = super()._collect_visual_tensors(proc_output)
+        if self.pixel_dtype is not None:
+            for key in ("pixel_values", "pixel_values_videos"):
+                if key in visual_tensors:
+                    visual_tensors[key] = visual_tensors[key].to(self.pixel_dtype)
+        return visual_tensors
 
     @staticmethod
     def _frame_to_pil(f) -> Image.Image:

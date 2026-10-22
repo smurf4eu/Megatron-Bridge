@@ -488,3 +488,70 @@ class TestEuroVLMessageTree(unittest.TestCase):
 
         flat_only = encoder.encode_batch(encoder.batch([encoder.pack_selected_samples([flat])]))
         self.assertIsNone(flat_only["subsegment_ids"])
+
+
+class TestEuroVLPixelDtype(unittest.TestCase):
+    """``pixel_dtype`` stores pixels in the vision dtype as soon as the processor returns them."""
+
+    def _proc_output(self):
+        return {
+            "input_ids": torch.tensor([[1, 2]]),
+            "pixel_values": torch.randn(8, 588),
+            "image_grid_thw": torch.tensor([[1, 2, 4]]),
+            "pixel_values_videos": torch.randn(18, 588),
+            "video_grid_thw": torch.tensor([[2, 3, 3]]),
+        }
+
+    def test_pixels_cast_grids_untouched(self):
+        encoder = EuroVLTaskEncoder(processor=_make_processor(), pixel_dtype=torch.bfloat16)
+        out = encoder._collect_visual_tensors(self._proc_output())
+        self.assertEqual(out["pixel_values"].dtype, torch.bfloat16)
+        self.assertEqual(out["pixel_values_videos"].dtype, torch.bfloat16)
+        self.assertEqual(out["image_grid_thw"].dtype, torch.int64)
+        self.assertEqual(out["video_grid_thw"].dtype, torch.int64)
+
+    def test_values_match_the_models_own_cast(self):
+        # The model runs ``pixel_values.to(params_dtype)`` first thing; casting earlier in the
+        # loader must hand it bit-identical values.
+        proc_output = self._proc_output()
+        encoder = EuroVLTaskEncoder(processor=_make_processor(), pixel_dtype=torch.bfloat16)
+        out = encoder._collect_visual_tensors(proc_output)
+        for key in ("pixel_values", "pixel_values_videos"):
+            self.assertTrue(torch.equal(out[key], proc_output[key].to(torch.bfloat16)))
+            self.assertTrue(torch.equal(out[key].to(torch.bfloat16), proc_output[key].to(torch.bfloat16)))
+
+    def test_none_keeps_processor_dtype(self):
+        encoder = EuroVLTaskEncoder(processor=_make_processor())
+        out = encoder._collect_visual_tensors(self._proc_output())
+        self.assertEqual(out["pixel_values"].dtype, torch.float32)
+        self.assertEqual(out["pixel_values_videos"].dtype, torch.float32)
+
+    def test_missing_keys_are_fine(self):
+        encoder = EuroVLTaskEncoder(processor=_make_processor(), pixel_dtype=torch.bfloat16)
+        self.assertEqual(encoder._collect_visual_tensors({"input_ids": torch.tensor([[1]])}), {})
+
+    def test_message_tree_path_is_cast(self):
+        encoder = EuroVLTaskEncoder(processor=_FakeVideoProcessor(), seq_length=256, pixel_dtype=torch.bfloat16)
+        encoded = encoder.encode_sample(_tree_sample(TestEuroVLMessageTree.BRANCHES))
+        self.assertEqual(encoded.visual_tensors["pixel_values_videos"].dtype, torch.bfloat16)
+
+    def test_flat_path_is_cast(self):
+        processor = _make_processor()
+        processor.return_value = {**processor.return_value, "pixel_values": torch.randn(4, 588)}
+        encoder = EuroVLTaskEncoder(processor=processor, pixel_dtype=torch.bfloat16)
+        crude = {
+            "__key__": "k",
+            "__restore_key__": (),
+            "__subflavor__": None,
+            "__subflavors__": {},
+            "json": json.dumps([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]),
+        }
+        encoded = encoder.encode_sample(encoder._cook(crude))
+        self.assertEqual(encoded.visual_tensors["pixel_values"].dtype, torch.bfloat16)
+
+    def test_encoder_with_dtype_pickles(self):
+        # The encoder is sent to dataloader workers.
+        import pickle
+
+        encoder = EuroVLTaskEncoder(processor=_FakeVideoProcessor(), pixel_dtype=torch.bfloat16)
+        self.assertEqual(pickle.loads(pickle.dumps(encoder)).pixel_dtype, torch.bfloat16)

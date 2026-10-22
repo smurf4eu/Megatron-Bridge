@@ -393,6 +393,18 @@ not loaded, so an HF pool is never randomly initialised (it was, before the adve
 caught it), and `megatron_to_hf_config` writes the three pool fields so an exported pooled
 checkpoint is not silently read as a 2x2 model.
 
+**Host memory (found 2026-10-22).** The first 4-node pooled run died with a CUDA OOM at
+~iteration 75 that was really a host-memory problem. Encoded samples wait in each loader worker's
+packing buffer (256 samples, 4 workers per rank), and the processor returns pixels as float32: a
+pooled-arm video is ~117 MiB, so one rank held 96-134 GB of host memory (control ~96 GB) and four
+ranks filled the node's ~480 GB of Grace RAM. On GH200 each GPU's HBM is also a CPU-less NUMA node,
+so the overflow went into GPU memory, invisible to the OOM message (~27 GB per GPU). Binding host
+memory to the Grace nodes (`numactl --membind`) turned that into a host OOM (a killed loader
+worker), confirming the cause. Fix: `EuroVLTaskEncoder(pixel_dtype=...)` stores `pixel_values` /
+`pixel_values_videos` in the model's `params_dtype` as soon as the processor returns them. The
+model casts to that dtype first thing anyway, so training sees identical values at half the
+host memory; the SFT recipe sets it on both the train and validation encoders, for both arms.
+
 **Known gap.** The vLLM eval plugin (`evals/vision/vllm_euro_vl`) is image-only; benchmark video
 frames go through the image path, so benchmarks cannot see the pool until the plugin gets a
 video modality path. Not needed for the primary metric.

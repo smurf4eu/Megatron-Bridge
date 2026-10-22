@@ -787,12 +787,14 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         sqrt_loss_weighting=True,
         min_answer_tokens_after_trim=128,
         jpeg_augment=JpegAugmentConfig(prob=jpeg_prob, quality_min=60, quality_max=100) if jpeg_prob > 0 else None,
+        pixel_dtype=cfg.model.params_dtype,
     )
     cfg.dataset.validation_task_encoder = EuroVLTaskEncoder(
         processor=processor,
         seq_length=seq_length,
         sqrt_loss_weighting=True,
         min_answer_tokens_after_trim=128,
+        pixel_dtype=cfg.model.params_dtype,
     )
     cfg.dataset.mixture_file = os.path.join(EUROVL_ENERGON_ROOT, "mixture.yaml")
     cfg.dataset.seq_length = seq_length

@@ -15,6 +15,7 @@
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from megatron.energon.task_encoder.base import get_stateless
 from torch import int_repr
 
 from megatron.bridge.data.energon.base_energon_datamodule import EnergonMultiModalDataModule
@@ -68,6 +69,18 @@ class EnergonProvider(DatasetProvider):
     max_samples_per_sequence: Optional[int] = None
     # Empty by default -> no behavior change. Used e.g. to set ``auto_decode=False``
     energon_dataset_kwargs: dict = field(default_factory=dict)
+    # Directory to save the training loader's stream position into at each checkpoint. None colocates
+    # it under ``{checkpoint.save}/energon``, so a resumed run continues the data stream instead of
+    # replaying it from the first batch (see training/checkpointing.py: maybe_save_dataloader_state).
+    dataloader_save: str | None = None
+    # Directory to restore the stream position from on resume. None resolves to the ``energon``
+    # subdirectory of the checkpoint actually loaded. A checkpoint without that directory (saved
+    # before this feature) starts the stream fresh, with a warning.
+    dataloader_load: str | None = None
+    # A saved stream position only applies to the same data-parallel size and loader worker count.
+    # On a mismatch the resume fails unless this is True, which restarts the stream from the first
+    # batch (with a warning) -- e.g. when num_workers is lowered to save host memory.
+    allow_dataloader_restart: bool = False
 
     def build_datasets(self, context: DatasetBuildContext):
         assert self.path, "EnergonProvider.path must be set. Use CLI override: dataset.path=<path>"
@@ -83,6 +96,17 @@ class EnergonProvider(DatasetProvider):
                 "energon packing yields one packed sequence per batch; set "
                 f"train.micro_batch_size=1 (got {self.micro_batch_size}). THD/CP requires it."
             )
+        if self.packing_buffer_size is not None and self.task_encoder is not None:
+            # A resumed packed run re-encodes each worker's packing buffer from restore keys; energon
+            # refuses that unless encode_sample is stateless, and the error would surface inside the
+            # loader workers on the first step after the resume. Fail here instead.
+            encode = getattr(self.task_encoder, "encode_sample", None)
+            if encode is not None and not get_stateless(encode):
+                raise ValueError(
+                    f"{type(self.task_encoder).__name__}.encode_sample must be decorated with "
+                    "@stateless(restore_seeds=True) (megatron.energon.task_encoder.base) when "
+                    "packing_buffer_size is set, or a resumed run cannot restore its packing buffer."
+                )
         if self.pack_sequences_in_batch:
             for encoder in (self.task_encoder, self.validation_task_encoder):
                 if encoder is not None and hasattr(encoder, "pack_sequences"):
@@ -104,8 +128,11 @@ class EnergonProvider(DatasetProvider):
             pg_collection=context.pg_collection,
             **self.energon_dataset_kwargs,
         )
+        # The training loader is returned as the EnergonDataloader itself (an iterator), not
+        # ``iter()`` of it: that would hand the training loop a bare generator without
+        # ``save_state``/``restore_state``, and checkpoints could not carry the stream position.
         return (
-            iter(dataset.train_dataloader()),
+            dataset.train_dataloader(),
             iter(dataset.val_dataloader()),
             iter(dataset.val_dataloader()),
         )

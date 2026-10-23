@@ -24,6 +24,7 @@ from megatron.core.msc_utils import MultiStorageClientFeature
 
 from megatron.bridge.training.checkpointing import (
     _DIRECT_ITERATION_DIR_SENTINEL,
+    DATALOADER_STATE_SUBDIR,
     CheckpointLoadContext,
     CheckpointManager,
     CheckpointSaveContext,
@@ -34,6 +35,7 @@ from megatron.bridge.training.checkpointing import (
     _get_non_persistent_iteration,
     _load_base_checkpoint,
     _load_model_state_dict,
+    _record_dataloader_state_dir,
     checkpoint_exists,
     cleanup_old_non_persistent_checkpoint,
     create_checkpoint_manager,
@@ -47,6 +49,8 @@ from megatron.bridge.training.checkpointing import (
     get_rng_state,
     init_checkpointing_context,
     load_checkpoint,
+    maybe_load_dataloader_state,
+    maybe_save_dataloader_state,
     read_metadata,
     save_checkpoint,
 )
@@ -1243,6 +1247,147 @@ class TestLoadBaseCheckpoint:
         with patch("megatron.bridge.training.checkpointing._get_non_persistent_iteration") as mock_get_np_iter:
             _load_base_checkpoint("/ckpt/iter_0001000", base_config, pg_collection=mock_pg_collection)
             mock_get_np_iter.assert_not_called()
+
+    @patch("megatron.bridge.training.checkpointing._load_global_dist_base_checkpoint")
+    @patch("megatron.bridge.training.checkpointing._get_checkpoint_format")
+    @patch("megatron.bridge.training.checkpointing.file_exists")
+    @patch("megatron.bridge.training.checkpointing._get_non_persistent_iteration")
+    @patch("megatron.bridge.training.checkpointing._resolve_checkpoint_iteration")
+    def test_records_dataloader_state_dir_under_load_dir_for_persistent(
+        self,
+        mock_resolve,
+        mock_get_np_iter,
+        mock_file_exists,
+        mock_get_format,
+        mock_load_global,
+        base_config,
+        mock_pg_collection,
+    ):
+        """A persistent checkpoint records its dataloader-state dir under load_dir, for setup() to restore."""
+        mock_resolve.return_value = (100, False)
+        mock_get_np_iter.return_value = -1  # no non-persistent checkpoint
+        mock_file_exists.return_value = True
+        mock_get_format.return_value = "torch_dist"
+        base_config.ckpt_format = "torch_dist"
+        mock_load_global.return_value = ({"model": "x"}, "/ckpt/iter_0000100", False, CheckpointType.GLOBAL)
+
+        ctx = {}
+        _load_base_checkpoint("/ckpt", base_config, checkpointing_context=ctx, pg_collection=mock_pg_collection)
+
+        assert ctx["dataloader_state_dir"] == os.path.join("/ckpt", DATALOADER_STATE_SUBDIR)
+
+    @patch("megatron.bridge.training.checkpointing._load_non_persistent_base_checkpoint")
+    @patch("megatron.bridge.training.checkpointing.file_exists")
+    @patch("megatron.bridge.training.checkpointing._get_non_persistent_iteration")
+    @patch("megatron.bridge.training.checkpointing._resolve_checkpoint_iteration")
+    def test_records_dataloader_state_dir_under_save_for_non_persistent(
+        self,
+        mock_resolve,
+        mock_get_np_iter,
+        mock_file_exists,
+        mock_load_np,
+        base_config,
+        mock_pg_collection,
+    ):
+        """A non-persistent/local checkpoint records its dataloader-state dir under checkpoint.save, not load."""
+        base_config.save = "/save_dir"
+        mock_resolve.return_value = (50, False)  # older persistent
+        mock_get_np_iter.return_value = 100  # newer non-persistent wins
+        mock_file_exists.return_value = False
+        mock_load_np.return_value = ({"model": "x"}, "np_name", False, CheckpointType.GLOBAL)
+
+        ctx = {}
+        _load_base_checkpoint("/load_dir", base_config, checkpointing_context=ctx, pg_collection=mock_pg_collection)
+
+        assert ctx["dataloader_state_dir"] == os.path.join("/save_dir", DATALOADER_STATE_SUBDIR)
+
+    @patch("megatron.bridge.training.checkpointing._load_non_persistent_base_checkpoint")
+    @patch("megatron.bridge.training.checkpointing.file_exists")
+    @patch("megatron.bridge.training.checkpointing._get_non_persistent_iteration")
+    @patch("megatron.bridge.training.checkpointing._resolve_checkpoint_iteration")
+    def test_records_dataloader_state_dir_for_non_persistent_global_under_load(
+        self,
+        mock_resolve,
+        mock_get_np_iter,
+        mock_file_exists,
+        mock_load_np,
+        base_config,
+        mock_pg_collection,
+    ):
+        """A global non-persistent checkpoint is read from {load}/non_persistent, so its run's state is under load."""
+        base_config.save = "/save_dir"
+        base_config.non_persistent_ckpt_type = "global"
+        mock_resolve.return_value = (50, False)  # older persistent
+        mock_get_np_iter.return_value = 100  # newer non-persistent wins
+        mock_file_exists.return_value = False
+        mock_load_np.return_value = ({"model": "x"}, "np_name", False, CheckpointType.GLOBAL)
+
+        ctx = {}
+        _load_base_checkpoint("/load_dir", base_config, checkpointing_context=ctx, pg_collection=mock_pg_collection)
+
+        assert ctx["dataloader_state_dir"] == os.path.join("/load_dir", DATALOADER_STATE_SUBDIR)
+
+    @patch("megatron.bridge.training.checkpointing._load_global_dist_base_checkpoint")
+    @patch("megatron.bridge.training.checkpointing._get_checkpoint_format")
+    @patch("megatron.bridge.training.checkpointing._resolve_checkpoint_iteration")
+    def test_records_dataloader_state_dir_one_level_up_for_direct_iteration(
+        self,
+        mock_resolve,
+        mock_get_format,
+        mock_load_global,
+        base_config,
+        mock_pg_collection,
+    ):
+        """A direct iter_N directory records its dataloader-state dir one level up (the energon sibling)."""
+        mock_resolve.return_value = (_DIRECT_ITERATION_DIR_SENTINEL, False)
+        mock_get_format.return_value = "torch_dist"
+        mock_load_global.return_value = ({"model": "x"}, "/ckpt/iter_0001000", False, CheckpointType.GLOBAL)
+
+        ctx = {}
+        _load_base_checkpoint(
+            "/ckpt/iter_0001000", base_config, checkpointing_context=ctx, pg_collection=mock_pg_collection
+        )
+
+        assert ctx["dataloader_state_dir"] == os.path.join("/ckpt", DATALOADER_STATE_SUBDIR)
+
+    @patch("megatron.bridge.training.checkpointing.file_exists")
+    @patch("megatron.bridge.training.checkpointing._get_non_persistent_iteration")
+    @patch("megatron.bridge.training.checkpointing._resolve_checkpoint_iteration")
+    def test_records_none_when_no_checkpoint_found(
+        self,
+        mock_resolve,
+        mock_get_np_iter,
+        mock_file_exists,
+        base_config,
+        mock_pg_collection,
+    ):
+        """No checkpoint selected => dataloader_state_dir is None so resume restores nothing."""
+        mock_resolve.return_value = (-1, False)
+        mock_get_np_iter.return_value = -1
+        mock_file_exists.return_value = False
+
+        ctx = {}
+        _load_base_checkpoint("/ckpt", base_config, checkpointing_context=ctx, pg_collection=mock_pg_collection)
+
+        assert ctx["dataloader_state_dir"] is None
+
+
+class TestRecordDataloaderStateDir:
+    """Tests for _record_dataloader_state_dir, which captures where setup() restores dataloader state."""
+
+    def test_joins_energon_subdir(self):
+        ctx = {}
+        _record_dataloader_state_dir(ctx, "/ckpt")
+        assert ctx["dataloader_state_dir"] == os.path.join("/ckpt", DATALOADER_STATE_SUBDIR)
+
+    def test_none_base_records_none(self):
+        ctx = {}
+        _record_dataloader_state_dir(ctx, None)
+        assert ctx["dataloader_state_dir"] is None
+
+    def test_none_context_is_noop(self):
+        """Must not raise when there is no context to record into."""
+        _record_dataloader_state_dir(None, "/ckpt")
 
 
 class TestLoadModelWeightsFromCheckpoint:
@@ -3537,3 +3682,373 @@ class TestLayerWiseOptimizerCheckpointing:
         # Standard load_state_dict must be called; per-rank file loader must NOT be called.
         mock_layer_wise_optim.load_state_dict.assert_called_once_with(mock_state_dict["optimizer"])
         mock_layer_wise_optim.load_state_dict_from_file.assert_not_called()
+
+
+class TestMaybeLoadDataloaderState:
+    """Tests for restoring Energon dataloader stream-position state on resume."""
+
+    @pytest.fixture(autouse=True)
+    def _dist_initialized(self):
+        """megatron.core.utils.get_pg_rank returns 0 for every group unless torch.distributed is
+        initialized. Stub is_initialized=True so the real get_pg_rank resolves each mock group's rank
+        (while still mapping a None group to 0), and stub get_rank=0 so print_rank_0 -> safe_get_rank
+        does not hit the uninitialized default process group."""
+        with (
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch("torch.distributed.get_rank", return_value=0),
+            patch("torch.distributed.all_reduce"),
+        ):
+            yield
+
+    @staticmethod
+    def _pg(cp: int | None = 0, pp: int = 0, tp: int = 0, dp: int = 0, dp_size: int = 1):
+        """Mock a ProcessGroupCollection with the given per-dimension ranks. Only cp may be None —
+        modeling a collection configured without context parallelism (tp/pp/dp are always
+        populated); the real get_pg_rank then reads the absent cp group as rank 0."""
+        pg = Mock()
+        if cp is None:
+            pg.cp = None
+        else:
+            pg.cp.rank.return_value = cp
+        pg.pp.rank.return_value = pp
+        pg.tp.rank.return_value = tp
+        pg.dp.rank.return_value = dp
+        pg.dp.size.return_value = dp_size
+        return pg
+
+    @staticmethod
+    def _iterator(mismatch: str | None = None):
+        """A training iterator whose iterable restores state and reports ``mismatch``."""
+        train_iterator = Mock()
+        train_iterator.iterable.state_mismatch.return_value = mismatch
+        return train_iterator
+
+    def test_noop_when_no_path(self):
+        """No load path => nothing restored."""
+        train_iterator = Mock()
+        maybe_load_dataloader_state(train_iterator, 10, None, pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_noop_when_iterator_is_none(self):
+        """No iterator => no-op (must not raise)."""
+        maybe_load_dataloader_state(None, 10, "/some/path", pg_collection=self._pg())
+
+    def test_noop_when_train_iterator_is_list(self, tmp_path):
+        """VPP yields a list of iterators; the single-iterator case is the only one handled."""
+        maybe_load_dataloader_state([Mock()], 10, str(tmp_path), pg_collection=self._pg())
+
+    def test_noop_when_iterable_lacks_restore_state(self, tmp_path):
+        """Non-Energon iterables (no restore_state) are skipped without error."""
+        train_iterator = Mock(spec=["iterable"])
+        train_iterator.iterable = Mock(spec=[])  # hasattr(..., "restore_state") is False
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+
+    def test_missing_dir_warns_and_skips(self, tmp_path):
+        """A missing state directory is tolerated so pre-feature checkpoints still resume."""
+        train_iterator = Mock()
+        missing = tmp_path / "energon"  # never created
+        maybe_load_dataloader_state(train_iterator, 10, str(missing), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_existing_dir_without_this_iteration_warns_and_skips(self, tmp_path):
+        """The state root exists but holds no iter dir for the resumed iteration: that iteration was saved
+        before dataloader-state saving (e.g. a rewind to an older checkpoint), so start fresh."""
+        train_iterator = self._iterator()
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_existing_iteration_missing_file_raises(self, tmp_path):
+        """The iter dir exists but holds fewer files than the data-parallel size: fail loudly."""
+        os.makedirs(get_checkpoint_name(str(tmp_path), 10), exist_ok=True)
+        with pytest.raises(RuntimeError, match="data-parallel size"):
+            maybe_load_dataloader_state(self._iterator(), 10, str(tmp_path), pg_collection=self._pg())
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_restores_on_every_cp_tp_pp_rank(self, mock_load, tmp_path):
+        """Unlike save, restore must run on every cp/tp/pp because
+        each rank pulls from its own data iterator. Keyed by the pure DP rank."""
+        train_iterator = self._iterator()
+        iter_dir = get_checkpoint_name(str(tmp_path), 10)
+        os.makedirs(iter_dir, exist_ok=True)
+        Path(iter_dir, "train_dataloader_dprank000.pt").touch()
+        mock_load.return_value = {"dataloader_state_dict": {"dummy_energon_state": "xyz"}}
+
+        # cp=1, pp=1, tp=1 would have been skipped by save-style (cp0,pp0,tp0) gating; restore must not skip.
+        maybe_load_dataloader_state(
+            train_iterator,
+            10,
+            str(tmp_path),
+            pg_collection=self._pg(cp=1, pp=1, tp=1, dp=0),
+        )
+
+        train_iterator.iterable.restore_state.assert_called_once_with({"dummy_energon_state": "xyz"})
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_restores_from_file(self, mock_load, tmp_path):
+        """Happy path: the per-DP-rank file is loaded and restore_state is called with the saved dict."""
+        train_iterator = self._iterator()
+        iter_dir = get_checkpoint_name(str(tmp_path), 10)
+        os.makedirs(iter_dir, exist_ok=True)
+        # dp_rank defaults to 0 => dprank000.
+        Path(iter_dir, "train_dataloader_dprank000.pt").touch()
+        mock_load.return_value = {"dataloader_state_dict": {"dummy_energon_state": "xyz"}}
+
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+
+        train_iterator.iterable.restore_state.assert_called_once_with({"dummy_energon_state": "xyz"})
+
+    @staticmethod
+    def _write_files(tmp_path, iteration: int, n: int) -> None:
+        iter_dir = get_checkpoint_name(str(tmp_path), iteration)
+        os.makedirs(iter_dir, exist_ok=True)
+        for r in range(n):
+            Path(iter_dir, f"train_dataloader_dprank{r:03d}.pt").touch()
+
+    def test_dp_size_grew_raises_even_though_this_rank_has_a_file(self, tmp_path):
+        """Saved at DP 2, resumed at DP 4: dp_rank 0 finds its file, but the stream split differs."""
+        self._write_files(tmp_path, 10, 2)
+        with pytest.raises(RuntimeError, match="data-parallel size 4"):
+            maybe_load_dataloader_state(self._iterator(), 10, str(tmp_path), pg_collection=self._pg(dp_size=4))
+
+    def test_dp_size_shrank_raises(self, tmp_path):
+        self._write_files(tmp_path, 10, 4)
+        with pytest.raises(RuntimeError, match="data-parallel size 2"):
+            maybe_load_dataloader_state(self._iterator(), 10, str(tmp_path), pg_collection=self._pg(dp_size=2))
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_worker_count_change_raises(self, mock_load, tmp_path):
+        self._write_files(tmp_path, 10, 1)
+        mock_load.return_value = {"dataloader_state_dict": {"s": 1}}
+        train_iterator = self._iterator(mismatch="saved with 8 loader worker(s) per rank, this run has 4")
+        with pytest.raises(RuntimeError, match="8 loader worker"):
+            maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_allow_restart_skips_restore_on_mismatch(self, mock_load, tmp_path):
+        self._write_files(tmp_path, 10, 1)
+        mock_load.return_value = {"dataloader_state_dict": {"s": 1}}
+        train_iterator = self._iterator(mismatch="worker count changed")
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg(), allow_restart=True)
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_allow_restart_skips_restore_on_dp_change(self, tmp_path):
+        self._write_files(tmp_path, 10, 2)
+        train_iterator = self._iterator()
+        maybe_load_dataloader_state(
+            train_iterator, 10, str(tmp_path), pg_collection=self._pg(dp_size=4), allow_restart=True
+        )
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_state_dir_without_this_iteration_warns(self, tmp_path):
+        """Later saves wrote state (iter 20) but the resumed iteration 10 predates the feature."""
+        self._write_files(tmp_path, 20, 1)
+        train_iterator = self._iterator()
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_data_fingerprint_change_raises(self, mock_load, tmp_path):
+        """A dataset added to or dropped from the blend makes the saved per-dataset positions meaningless."""
+        self._write_files(tmp_path, 10, 1)
+        mock_load.return_value = {"dataloader_state_dict": {"s": 1}, "data_fingerprint": "sha1:old"}
+        train_iterator = self._iterator()
+        train_iterator.iterable.data_fingerprint = "sha1:new"
+        with pytest.raises(RuntimeError, match="training data changed"):
+            maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_same_data_fingerprint_restores(self, mock_load, tmp_path):
+        self._write_files(tmp_path, 10, 1)
+        mock_load.return_value = {"dataloader_state_dict": {"s": 1}, "data_fingerprint": "sha1:same"}
+        train_iterator = self._iterator()
+        train_iterator.iterable.data_fingerprint = "sha1:same"
+        maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+        train_iterator.iterable.restore_state.assert_called_once_with({"s": 1})
+
+    @patch("megatron.bridge.training.checkpointing.torch.load")
+    def test_any_rank_mismatch_stops_every_rank(self, mock_load, tmp_path):
+        """This rank's state is fine, but another rank's is not: all ranks must take the same path."""
+        self._write_files(tmp_path, 10, 1)
+        mock_load.return_value = {"dataloader_state_dict": {"s": 1}}
+
+        def other_rank_flags(tensor, op=None):
+            tensor.fill_(1)
+
+        train_iterator = self._iterator()
+        with patch("torch.distributed.all_reduce", side_effect=other_rank_flags):
+            with pytest.raises(RuntimeError, match="another rank"):
+                maybe_load_dataloader_state(train_iterator, 10, str(tmp_path), pg_collection=self._pg())
+            maybe_load_dataloader_state(
+                train_iterator, 10, str(tmp_path), pg_collection=self._pg(), allow_restart=True
+            )
+        train_iterator.iterable.restore_state.assert_not_called()
+
+    def test_rank_without_iterator_still_joins_the_agreement(self, tmp_path):
+        """A middle pipeline stage has no data iterator; it must still call all_reduce or the others hang."""
+        self._write_files(tmp_path, 10, 1)
+        with patch("torch.distributed.all_reduce") as all_reduce:
+            maybe_load_dataloader_state(None, 10, str(tmp_path), pg_collection=self._pg())
+        all_reduce.assert_called_once()
+
+
+class TestMaybeSaveDataloaderState:
+    """Tests for gating which rank writes the Energon dataloader stream-position state."""
+
+    @pytest.fixture(autouse=True)
+    def _dist_initialized(self):
+        """megatron.core.utils.get_pg_rank returns 0 for every group unless torch.distributed is
+        initialized. Stub is_initialized=True so the real get_pg_rank resolves each mock group's rank
+        (while still mapping a None group to 0), and stub get_rank=0 so print_rank_0 -> safe_get_rank
+        does not hit the uninitialized default process group."""
+        with (
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch("torch.distributed.get_rank", return_value=0),
+        ):
+            yield
+
+    @staticmethod
+    def _pg(cp: int | None = 0, pp: int = 0, tp: int = 0, dp: int = 0):
+        """Mock a ProcessGroupCollection with the given per-dimension ranks. Only cp may be None —
+        modeling a collection configured without context parallelism (tp/pp/dp are always
+        populated); the real get_pg_rank then reads the absent cp group as rank 0."""
+        pg = Mock()
+        if cp is None:
+            pg.cp = None
+        else:
+            pg.cp.rank.return_value = cp
+        pg.pp.rank.return_value = pp
+        pg.tp.rank.return_value = tp
+        pg.dp.rank.return_value = dp
+        return pg
+
+    @staticmethod
+    def _iterator():
+        """Mock train iterator whose iterable.save_state() returns a sentinel state dict."""
+        train_iterator = Mock()
+        train_iterator.iterable.save_state.return_value = {"dummy_energon_state": "xyz"}
+        return train_iterator
+
+    def test_noop_when_no_path(self):
+        """No save path => nothing is saved."""
+        train_iterator = self._iterator()
+        maybe_save_dataloader_state(Mock(), train_iterator, 10, None, pg_collection=self._pg())
+        train_iterator.iterable.save_state.assert_not_called()
+
+    @pytest.mark.parametrize("ranks", [{"cp": 1}, {"tp": 1}, {"pp": 1}], ids=["cp", "tp", "pp"])
+    def test_skips_nonzero_cp_tp_pp_rank(self, ranks):
+        """Tensor/pipeline/context-parallel ranks all replicate the per-DP-rank state, so only the
+        tp0/pp0/cp0 leader writes preventing racing on the same train_dataloader_dprank{dp}.pt file."""
+        train_iterator = self._iterator()
+        maybe_save_dataloader_state(Mock(), train_iterator, 10, "/some/path", pg_collection=self._pg(**ranks))
+        train_iterator.iterable.save_state.assert_not_called()
+
+    @patch("megatron.bridge.training.checkpointing.torch.save")
+    def test_writes_on_zero_cp_tp_pp_rank(self, mock_save, tmp_path):
+        """The single tp0/pp0/cp0 writer saves the state under the per-DP-rank filename."""
+        train_iterator = self._iterator()
+        # patch barrier: no real process group exists in a unit test.
+        with patch("megatron.bridge.training.checkpointing.torch.distributed.barrier"):
+            maybe_save_dataloader_state(Mock(), train_iterator, 10, str(tmp_path), pg_collection=self._pg(dp=2))
+
+        train_iterator.iterable.save_state.assert_called_once_with()
+        saved_dict, saved_path = mock_save.call_args[0]
+        assert saved_dict["dataloader_state_dict"] == {"dummy_energon_state": "xyz"}
+        assert "data_fingerprint" in saved_dict
+        assert saved_path.endswith("train_dataloader_dprank002.pt")
+
+    @patch("megatron.bridge.training.checkpointing.torch.save")
+    def test_writes_when_cp_group_is_none(self, mock_save, tmp_path):
+        """A run without context parallelism leaves cp=None. get_pg_rank reads a
+        None group as rank 0, so the (pp0, tp0, cp0) leader still writes instead of raising on
+        None.rank()."""
+        train_iterator = self._iterator()
+        with patch("megatron.bridge.training.checkpointing.torch.distributed.barrier"):
+            maybe_save_dataloader_state(
+                Mock(), train_iterator, 10, str(tmp_path), pg_collection=self._pg(cp=None, dp=2)
+            )
+
+        train_iterator.iterable.save_state.assert_called_once_with()
+        _, saved_path = mock_save.call_args[0]
+        assert saved_path.endswith("train_dataloader_dprank002.pt")
+
+
+class TestDataloaderStateHousekeeping:
+    """Stale per-rank files and checkpoint cleanup must not mix dataloader state with model checkpoints."""
+
+    @staticmethod
+    def _pg(dp: int = 0):
+        pg = Mock()
+        pg.cp.rank.return_value = 0
+        pg.pp.rank.return_value = 0
+        pg.tp.rank.return_value = 0
+        pg.dp.rank.return_value = dp
+        return pg
+
+    def test_save_clears_stale_files_from_an_earlier_save_of_the_same_iteration(self, tmp_path):
+        """A DP=8 run died after writing iter 10's state; the DP=4 rerun must not inherit ranks 4-7."""
+        iter_dir = get_checkpoint_name(str(tmp_path), 10)
+        os.makedirs(iter_dir)
+        for r in range(8):
+            Path(iter_dir, f"train_dataloader_dprank{r:03d}.pt").write_text("dead run")
+        train_iterator = Mock()
+        train_iterator.iterable.save_state.return_value = {"pos": 1}
+        train_iterator.iterable.data_fingerprint = "sha1:blend"
+        with (
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch("torch.distributed.get_rank", return_value=0),
+            patch("megatron.bridge.training.checkpointing.torch.distributed.barrier"),
+        ):
+            maybe_save_dataloader_state(Mock(), train_iterator, 10, str(tmp_path), pg_collection=self._pg(dp=0))
+        assert sorted(os.listdir(iter_dir)) == ["train_dataloader_dprank000.pt"]
+        saved = torch.load(os.path.join(iter_dir, "train_dataloader_dprank000.pt"), weights_only=False)
+        assert saved == {"dataloader_state_dict": {"pos": 1}, "data_fingerprint": "sha1:blend"}
+
+    @staticmethod
+    def _mkdirs(root, names):
+        for n in names:
+            os.makedirs(os.path.join(root, n), exist_ok=True)
+
+    def test_most_recent_k_keeps_model_checkpoints_and_prunes_matching_state(self, tmp_path):
+        save = str(tmp_path)
+        self._mkdirs(save, ["iter_0001000", "iter_0002000", "iter_0003000"])
+        self._mkdirs(save, [f"energon/iter_000{i}000" for i in (1, 2, 3)])
+        cleanup_old_non_persistent_checkpoint(
+            save, leave_ckpt_num=2, dataloader_state_dir=os.path.join(save, DATALOADER_STATE_SUBDIR)
+        )
+        assert sorted(p for p in os.listdir(save) if p.startswith("iter_")) == ["iter_0002000", "iter_0003000"]
+        assert sorted(os.listdir(os.path.join(save, DATALOADER_STATE_SUBDIR))) == ["iter_0002000", "iter_0003000"]
+
+    def test_most_recent_k_one_never_keeps_only_state(self, tmp_path):
+        save = str(tmp_path)
+        self._mkdirs(save, ["iter_0001000", "iter_0002000", "energon/iter_0001000", "energon/iter_0002000"])
+        cleanup_old_non_persistent_checkpoint(
+            save, leave_ckpt_num=1, dataloader_state_dir=os.path.join(save, DATALOADER_STATE_SUBDIR)
+        )
+        assert os.path.isdir(os.path.join(save, "iter_0002000"))
+        assert os.path.isdir(os.path.join(save, "energon", "iter_0002000"))
+        assert not os.path.exists(os.path.join(save, "iter_0001000"))
+        assert not os.path.exists(os.path.join(save, "energon", "iter_0001000"))
+
+    def test_without_state_dir_argument_state_dirs_are_still_not_counted(self, tmp_path):
+        save = str(tmp_path)
+        self._mkdirs(save, ["iter_0001000", "iter_0002000", "energon/iter_0002000"])
+        cleanup_old_non_persistent_checkpoint(save, leave_ckpt_num=1)
+        assert os.path.isdir(os.path.join(save, "iter_0002000"))
+        assert os.path.isdir(os.path.join(save, "energon", "iter_0002000"))
+
+    def test_non_persistent_cleanup_keeps_state_of_a_persistent_checkpoint(self, tmp_path):
+        save = str(tmp_path)
+        np_dir = os.path.join(save, "non_persistent")
+        self._mkdirs(np_dir, ["iter_0001000", "iter_0002000", "iter_0003000"])
+        self._mkdirs(save, ["iter_0002000"])  # persistent checkpoint at 2000
+        self._mkdirs(save, [f"energon/iter_000{i}000" for i in (1, 2, 3)])
+        cleanup_old_non_persistent_checkpoint(
+            np_dir,
+            leave_ckpt_num=1,
+            dataloader_state_dir=os.path.join(save, DATALOADER_STATE_SUBDIR),
+            persistent_dir=save,
+        )
+        assert sorted(os.listdir(np_dir)) == ["iter_0003000"]
+        assert sorted(os.listdir(os.path.join(save, DATALOADER_STATE_SUBDIR))) == ["iter_0002000", "iter_0003000"]

@@ -409,6 +409,34 @@ host memory; the SFT recipe sets it on both the train and validation encoders, f
 frames go through the image path, so benchmarks cannot see the pool until the plugin gets a
 video modality path. Not needed for the primary metric.
 
+## Resumed runs replayed the data stream (found 2026-10-23)
+
+Until the fix, resuming any EuroVL run restarted the Energon training stream from its first batch:
+the model, optimizer, LR schedule and iteration counter came back from the checkpoint, the loader's
+position did not. The stream is deterministic (same blend, seed, node count and worker count give the
+same batch sequence), so every resume re-trained on the batches the run started with. Evidence:
+per-iteration training loss tracks batch difficulty, and resumed segments correlate 0.98-1.00 with
+the original run's first iterations at matching stream positions, but ~0.4 with the iterations they
+should have continued.
+
+- Production SFT `qwen3_sft_full_mix` (iter 18615) resumed 6 times. Stream positions actually used:
+  8-worker stream batches 0-2,500 for iterations 1-5,500 (batches 0-500 four times), then, after
+  `num_workers` went 8 -> 4 at iteration 5,500, 4-worker stream batches 0-8,000 for iterations
+  5,501-18,615 (13,501-18,615 repeat 5,501-10,615). About 8,100 of 18,615 iterations re-used batches
+  already trained on, and the rest of the ~115.5M-sample blend was never read. The weights are a
+  normal model trained on less unique data than intended.
+- CornerAttentionPool stage 1: the control's 751-1000 (resume job) replayed its 1-250, so the arms
+  are compared at iteration 750.
+
+Cause: `maybe_save_dataloader_state` only ran when `dataset.dataloader_save` was set (never, for
+EuroVL), nothing restored, and `EnergonProvider.build_datasets` handed the training loop
+`iter(EnergonDataloader)` -- a bare generator without `save_state`. Fix: upstream's Energon
+dataloader checkpointing (NVIDIA-NeMo/Megatron-Bridge 66402f890, which landed after this branch was
+cut) plus `build_datasets` returning the loader object and two extra checks (data-parallel size by
+file count, loader worker count); see [Dataloader State (Energon)](../../training/checkpointing.md).
+State lives in `{checkpoint.save}/energon/iter_N/`. Checkpoints written before the fix have no
+state, so resuming one still restarts the stream (with a warning).
+
 ## Invariants worth asserting against
 
 1. `EUROLLM_PADDED_VOCAB_SIZE` must stay >= the real vocab and divisible by every TP degree used.
@@ -438,3 +466,8 @@ video modality path. Not needed for the primary metric.
    (`masked_scatter` raises on the size difference) but is silent in the data: a 2x2 processor
    with a pooled model packs sequences that can never train. The recipe sets both from one
    switch (`EUROVL_VIDEO_POOL`); never set `model.video_pool` by CLI override alone.
+8. A resumed run must continue its data stream, not replay it. Look for `restoring dataloader state
+   at iteration N` in the resumed job's log; a `no dataloader state` warning means the stream restarts
+   from batch 1. Keep `num_workers` and the node count fixed within a run (a change raises unless
+   `dataset.allow_dataloader_restart=true`). Verify a loader change by comparing per-iteration losses
+   of a resumed segment against an uninterrupted run (`resume_test/slurm_resume_test.sh` pattern).

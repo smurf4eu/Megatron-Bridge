@@ -123,7 +123,7 @@ from a `mixture.yaml` of per-dataset weights, discovered under a configurable da
 (`EuroVLEnergonProvider`). Each sample is a media file plus a `{key}.json` holding a ChatML
 conversation.
 
-Four behaviours worth knowing:
+Five behaviours worth knowing:
 
 * **Fill-to-`seq_length` packing** — several samples are packed into one sequence with
   `cu_seqlens`, so `train_iters` is not auto-derived and must be set explicitly at launch.
@@ -147,6 +147,14 @@ Four behaviours worth knowing:
   turns it off, e.g. for an anneal arm compared with a control that ran without it); a CLI
   override cannot reach it, since the recipe builds the encoder object itself. Measurements are in
   [architecture-trace.md](architecture-trace.md#training-images-one-jpeg-quality-found-2026-10-15).
+
+* **Resumable data stream** — each checkpoint stores every data-parallel rank's loader position
+  under `{checkpoint.save}/energon/iter_N/`, and a resumed run continues the stream from there.
+  Before 2026-10-23 it did not: every resume replayed the stream from its first batch, which cost
+  the production SFT about 44% of its iterations in repeated batches (details in
+  [architecture-trace.md](architecture-trace.md#resumed-runs-replayed-the-data-stream-found-2026-10-23)).
+  Keep the node count and `num_workers` fixed within a run; changing either raises on resume
+  unless `dataset.allow_dataloader_restart=true`.
 
 Samples whose attached media and `<image>`/`<video>` markers disagree, whose video fails to
 decode, or which contain no supervisable answer are skipped with a warning rather than

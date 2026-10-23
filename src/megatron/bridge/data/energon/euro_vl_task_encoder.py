@@ -50,6 +50,7 @@ from megatron.bridge.data.energon.hf_encoder_task_encoder import (
     HFEncoderTaskBatch,
     HFEncoderTaskSample,
     HFEncoderVLMTaskEncoder,
+    stateless_restore_seeds,
 )
 from megatron.bridge.data.energon.task_encoder_utils import (
     IGNORE_INDEX,
@@ -782,6 +783,11 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
     # ------------------------------------------------------------------
     # encode_sample
     # ------------------------------------------------------------------
+    # Stateless: resuming a packed run re-encodes each worker's buffered samples from their restore
+    # keys, which energon only allows for a stateless encode_sample (else every resume crashes in the
+    # loader workers on the first step). restore_seeds reseeds the global RNGs per sample so a
+    # re-encoded sample comes out identical.
+    @stateless_restore_seeds
     def encode_sample(self, sample: ChatMLSample) -> HFEncoderTaskSample:
         """Encode like the generic HF encoder, but build the loss mask with the
         repo-standard search helper.
@@ -1008,6 +1014,7 @@ class EuroVLTaskEncoder(HFEncoderVLMTaskEncoder):
         return EuroVLTaskSample(
             __key__=sample.__key__,
             __subflavors__=sample.__subflavors__,
+            __restore_key__=sample.__restore_key__,
             input_ids=input_ids,
             labels=labels,
             loss_mask=loss_mask,

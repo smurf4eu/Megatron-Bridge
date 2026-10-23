@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 import logging
+import os
 from typing import Any, Literal, Optional
 
 from megatron.core.process_groups_config import ProcessGroupCollection
@@ -235,7 +237,7 @@ class EnergonMultiModalDataModule:
         train_dataset = self.datasets_provider(worker_config, split="train")
         energon_dataloader = get_savable_loader(train_dataset, worker_config=worker_config)
         self.train_dataloader_object = energon_dataloader
-        return EnergonDataloader(self.train_dataloader_object)
+        return EnergonDataloader(self.train_dataloader_object, data_fingerprint=data_fingerprint(self.path))
 
     def val_dataloader(self):
         """
@@ -268,12 +270,27 @@ class EnergonMultiModalDataModule:
         return None
 
 
+def data_fingerprint(path: str) -> str:
+    """Identify the training data a saved stream position belongs to.
+
+    The hash of the (meta)dataset file when ``path`` is a file -- e.g. the blend EuroVL writes from its
+    mixture.yaml, so adding, dropping or reweighting a dataset changes it -- else the path itself.
+    """
+    if os.path.isfile(path):
+        with open(path, "rb") as f:
+            return "sha1:" + hashlib.sha1(f.read()).hexdigest()
+    return "path:" + os.path.abspath(path)
+
+
 class EnergonDataloader:
     """A wrapper to use Megatron Energon dataloader with the Megatron-LM training loop."""
 
-    def __init__(self, dataloader):
+    def __init__(self, dataloader, data_fingerprint: str | None = None):
         self._dataloader = dataloader
         self._iter = iter(cyclic_iter(dataloader))
+        # Saved next to the stream position; a resume over different data must not restore it.
+        self.data_fingerprint = data_fingerprint
+        self._restored_state = None
 
     def __next__(self):
         return self._iter.__next__()
@@ -282,7 +299,39 @@ class EnergonDataloader:
         return self._iter.__iter__()
 
     def save_state(self):
-        return self._dataloader.save_state_rank()
+        """The current stream position (energon ``save_state_rank``).
+
+        Energon returns None while its workers have not started, i.e. before the first ``next()``.
+        A checkpoint taken then (a relaunch of a finished run, a save before the first step) must
+        record the position the loader was restored to, not None: None restores as "start of
+        stream" and would overwrite a valid saved position.
+        """
+        state = self._dataloader.save_state_rank()
+        return self._restored_state if state is None else state
+
+    def restore_state(self, state):
+        """Restore the underlying Energon loader to a saved stream position and rebuild the iterator.
+
+        Must run before iteration starts (no workers spawned yet), which holds when called right
+        after dataloader construction on resume.
+        """
+        self._dataloader.restore_state_rank(state)
+        self._iter = iter(cyclic_iter(self._dataloader))
+        self._restored_state = state
+
+    def state_mismatch(self, state) -> str | None:
+        """Why ``state`` cannot be restored into this loader, or None if it can.
+
+        Energon checks the micro batch size on restore but not the worker count: a state saved with
+        8 workers per rank restored into 4 would mis-assign the saved per-worker positions.
+        """
+        if state is None:  # the start of the stream fits any loader
+            return None
+        saved = len(state.worker_states)
+        current = max(1, self._dataloader.worker_config.num_workers)
+        if saved != current:
+            return f"the state was saved with {saved} loader worker(s) per rank, this run has {current}"
+        return None
 
 
 def cyclic_iter(iter):

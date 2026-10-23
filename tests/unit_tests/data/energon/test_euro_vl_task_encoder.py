@@ -555,3 +555,26 @@ class TestEuroVLPixelDtype(unittest.TestCase):
 
         encoder = EuroVLTaskEncoder(processor=_FakeVideoProcessor(), pixel_dtype=torch.bfloat16)
         self.assertEqual(pickle.loads(pickle.dumps(encoder)).pixel_dtype, torch.bfloat16)
+
+
+class TestRestoreKeyCarried(unittest.TestCase):
+    """Encoded samples must carry the input's energon restore key: a resumed packed run rebuilds the
+    packing buffer from these keys (job 2474616 crashed with a None key before the field existed)."""
+
+    def test_message_tree_sample_keeps_restore_key(self):
+        sample = _tree_sample(TestEuroVLMessageTree.BRANCHES)
+        sample.__restore_key__ = ("Webdataset", "shard-000003.tar", 17)
+        encoded = EuroVLTaskEncoder(processor=_FakeVideoProcessor(), seq_length=256).encode_sample(sample)
+        self.assertEqual(encoded.__restore_key__, ("Webdataset", "shard-000003.tar", 17))
+
+    def test_flat_sample_keeps_restore_key(self):
+        encoder = EuroVLTaskEncoder(processor=_make_processor())
+        crude = {
+            "__key__": "k",
+            "__restore_key__": ("Webdataset", "shard-000001.tar", 5),
+            "__subflavor__": None,
+            "__subflavors__": {},
+            "json": json.dumps([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "yo"}]),
+        }
+        encoded = encoder.encode_sample(encoder._cook(crude))
+        self.assertEqual(encoded.__restore_key__, ("Webdataset", "shard-000001.tar", 5))

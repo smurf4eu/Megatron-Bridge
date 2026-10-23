@@ -53,7 +53,7 @@ from megatron.core.optimizer.layer_wise_optimizer import LayerWiseDistributedOpt
 from megatron.core.process_groups_config import ProcessGroupCollection
 from megatron.core.rerun_state_machine import get_rerun_state_machine
 from megatron.core.transformer import MegatronModule
-from megatron.core.utils import get_pg_size, unwrap_model
+from megatron.core.utils import get_pg_rank, get_pg_size, unwrap_model
 from modelopt.torch.opt.plugins import (
     restore_modelopt_state,
     save_modelopt_state,
@@ -135,6 +135,10 @@ _CHECKPOINT_VERSION = None
 logger = getLogger(__name__)
 _NON_PERSISTENT_CKPT_SUBDIR = "non_persistent"
 _DIRECT_ITERATION_DIR_SENTINEL = -2
+# Subdirectory of the model checkpoint dir where dataloader stream-position state is colocated by
+# default (currently only Megatron Energon). Used to derive dataloader_save / dataloader_load when
+# those config fields are left unset.
+DATALOADER_STATE_SUBDIR = "energon"
 
 
 # ============================================================================
@@ -846,7 +850,13 @@ def save_checkpoint(
             else os.path.join(save_dir, _NON_PERSISTENT_CKPT_SUBDIR)
         )
         # TODO Can we ensure the previous checkpoint is saved? We don't want to allow two saves in parallel.
-        cleanup_old_non_persistent_checkpoint(save_dir, leave_ckpt_num=1, do_async=ckpt_cfg.async_save)
+        cleanup_old_non_persistent_checkpoint(
+            save_dir,
+            leave_ckpt_num=1,
+            do_async=ckpt_cfg.async_save,
+            dataloader_state_dir=_dataloader_save_dir(cfg, train_data_iterator),
+            persistent_dir=ckpt_cfg.save,
+        )
     elif non_persistent_ckpt:
         # Invalid non_persistent_ckpt_type value
         raise ValueError(
@@ -880,11 +890,14 @@ def save_checkpoint(
     checkpoint_name = get_checkpoint_name(save_dir, train_state.step, release=False)
 
     # Save dataloader state if the dataloader supports it (currently only Megatron Energon).
+    # Default the destination to an `energon` subdir of the checkpoint dir so a resumed run
+    # reproduces the data stream without extra config; an explicit dataset.dataloader_save overrides.
+    dataloader_save_path = _dataloader_save_dir(cfg, train_data_iterator)
     maybe_save_dataloader_state(
         model,
         train_data_iterator,
         train_state.step,
-        getattr(cfg.dataset, "dataloader_save", None),
+        dataloader_save_path,
         pg_collection=pg_collection,
     )
 
@@ -1273,7 +1286,10 @@ def save_checkpoint(
     # Skip for LOCAL checkpoints — LocalCheckpointManager manages its own cleanup.
     if ckpt_cfg.most_recent_k > -1 and ckpt_type != CheckpointType.LOCAL:
         cleanup_old_non_persistent_checkpoint(
-            save_dir, leave_ckpt_num=ckpt_cfg.most_recent_k, do_async=ckpt_cfg.async_save
+            save_dir,
+            leave_ckpt_num=ckpt_cfg.most_recent_k,
+            do_async=ckpt_cfg.async_save,
+            dataloader_state_dir=_dataloader_save_dir(cfg, train_data_iterator),
         )
 
     # Wait so everyone is done (not necessary)
@@ -1285,6 +1301,9 @@ def cleanup_old_non_persistent_checkpoint(
     save_dir: str,
     leave_ckpt_num: int = 1,
     do_async: bool = False,
+    *,
+    dataloader_state_dir: str | None = None,
+    persistent_dir: str | None = None,
 ) -> None:
     """Clean up old non-persistent checkpoints in a directory.
 
@@ -1295,28 +1314,64 @@ def cleanup_old_non_persistent_checkpoint(
         save_dir: The directory containing non-persistent checkpoints.
         leave_ckpt_num: The number of latest checkpoints to keep.
         do_async: If True, performs cleanup in a background thread.
+        dataloader_state_dir: Where dataloader state is saved (``{checkpoint.save}/energon``). Its
+            ``iter_N`` dirs are never counted as model checkpoints; the one matching each removed
+            checkpoint is removed with it.
+        persistent_dir: Keep a removed checkpoint's dataloader state if a persistent model
+            checkpoint of the same iteration exists here (non-persistent cleanup).
     """
     if torch.distributed.is_initialized() and torch.distributed.get_rank() != 0:
         return
     save_dir = Path(save_dir)
 
     iter_prefix = "iter_"
-    iter_ckpts = save_dir.rglob(f"{iter_prefix}*")
+    # rglob reaches {save}/energon/iter_N too; counting those as model checkpoints would let a
+    # state dir take a "keep" slot and delete the model checkpoint of the same iteration.
+    iter_ckpts = [
+        p for p in save_dir.rglob(f"{iter_prefix}*") if DATALOADER_STATE_SUBDIR not in p.relative_to(save_dir).parts
+    ]
+    if dataloader_state_dir:
+        state_root = Path(dataloader_state_dir).resolve()
+        iter_ckpts = [p for p in iter_ckpts if state_root not in p.resolve().parents]
     sorted_iter_ckpts = sorted(iter_ckpts, key=lambda ckpt_name: int(ckpt_name.name[len(iter_prefix) :]))
     if not sorted_iter_ckpts:
         return
     rm_iter_ckpts = sorted_iter_ckpts[:-leave_ckpt_num]
+    if dataloader_state_dir:
+        rm_iter_ckpts += [
+            Path(dataloader_state_dir) / ckpt.name
+            for ckpt in list(rm_iter_ckpts)
+            if (Path(dataloader_state_dir) / ckpt.name).is_dir()
+            and not (persistent_dir and (Path(persistent_dir) / ckpt.name).is_dir())
+        ]
     print_rank_0(f"Non-persistent checkpoints scheduled for removal: {rm_iter_ckpts}")
     print_rank_0(f"Non-persistent checkpoints to be kept: {sorted_iter_ckpts[-leave_ckpt_num:]}")
 
     def remove_iter_ckpts(_iter_ckpts):
         for ckpt in _iter_ckpts:
-            shutil.rmtree(ckpt)
+            shutil.rmtree(ckpt, ignore_errors=True)
 
     if do_async:
         threading.Thread(target=remove_iter_ckpts, args=(rm_iter_ckpts,)).start()
     else:
         remove_iter_ckpts(rm_iter_ckpts)
+
+
+def _dataloader_save_dir(cfg: Any, train_data_iterator: Any) -> str | None:
+    """Where this run saves dataloader state: dataset.dataloader_save, else ``{checkpoint.save}/energon``
+    when the train iterator can save its position, else None."""
+    path = getattr(cfg.dataset, "dataloader_save", None)
+    if path is None and cfg.checkpoint.save and hasattr(getattr(train_data_iterator, "iterable", None), "save_state"):
+        path = os.path.join(cfg.checkpoint.save, DATALOADER_STATE_SUBDIR)
+    return path
+
+
+def _record_dataloader_state_dir(checkpointing_context: dict[str, Any] | None, base_dir: str | None) -> None:
+    """Record where setup() should restore Energon dataloader state from: ``{base_dir}/energon`` or None."""
+    if checkpointing_context is not None:
+        checkpointing_context["dataloader_state_dir"] = (
+            os.path.join(base_dir, DATALOADER_STATE_SUBDIR) if base_dir else None
+        )
 
 
 def maybe_save_dataloader_state(
@@ -1344,13 +1399,20 @@ def maybe_save_dataloader_state(
     if not hasattr(train_iterator.iterable, "save_state"):
         raise RuntimeError(f"Could not find a save_state for the train_iterator of type {type(train_iterator)}")
 
-    # Resolve process groups and save dataloader state for each DP rank only once.
+    # Resolve process groups and write the per-DP-rank state from a single writer. Tensor-,
+    # pipeline-, and context-parallel ranks of a DP replica all hold the identical per-DP-rank
+    # state, so only the tp/pp/cp leader writes avoiding racing to write the same
+    # train_dataloader_dprank{dp}.pt file.
     pg_collection = pg_collection or get_pg_collection(model)
-    is_first_rank = (pg_collection.pp.rank() == 0) and (pg_collection.tp.rank() == 0)
+    is_first_rank = (
+        (get_pg_rank(pg_collection.pp) == 0)
+        and (get_pg_rank(pg_collection.tp) == 0)
+        and (get_pg_rank(pg_collection.cp) == 0)
+    )
     if not is_first_rank:
         return
 
-    dp_rank = pg_collection.dp.rank()
+    dp_rank = get_pg_rank(pg_collection.dp)
     print_rank_0(f"saving dataloader checkpoint at iteration {iteration} to {dataloader_save_path}")
     train_dataloader_state_dict = train_iterator.iterable.save_state()
     # Get the base directory for the current iteration
@@ -1360,14 +1422,147 @@ def maybe_save_dataloader_state(
 
     torch.distributed.barrier(group=pg_collection.dp)
 
-    if pg_collection.dp.rank() == 0:
+    if get_pg_rank(pg_collection.dp) == 0:
         ensure_directory_exists(data_state_save_path)
+        # A previous save of this iteration (e.g. a run killed during its model save, then resumed
+        # with another data-parallel size) may have left per-rank files behind; mixing them with
+        # this save's files would restore some ranks from a dead run.
+        for name in os.listdir(iter_dir):
+            if name.startswith("train_dataloader_dprank"):
+                os.remove(os.path.join(iter_dir, name))
 
     torch.distributed.barrier(group=pg_collection.dp)
 
     dataloader_save_dict = {}
     dataloader_save_dict["dataloader_state_dict"] = train_dataloader_state_dict
+    dataloader_save_dict["data_fingerprint"] = getattr(train_iterator.iterable, "data_fingerprint", None)
     torch.save(dataloader_save_dict, data_state_save_path)
+
+
+def maybe_load_dataloader_state(
+    train_iterator: Any,
+    iteration: int,
+    dataloader_load_path: str | None = None,
+    *,
+    pg_collection: ProcessGroupCollection,
+    allow_restart: bool = False,
+) -> None:
+    """Restore the dataloader state written by :func:`maybe_save_dataloader_state`, if present.
+
+    Mirrors the save side: reads ``{dataloader_load_path}/iter_{iteration}/
+    train_dataloader_dprank{dp_rank:03d}.pt`` and calls ``restore_state`` on the iterator's iterable
+    (currently only Megatron Energon) so a resumed run continues over the same data stream. No-op
+    when the path or iterator is missing or the iterable does not support ``restore_state``
+    (non-Energon dataloaders).
+
+    Note on per-rank gating, which is **not** symmetric to the save side. Save writes one file per
+    data-parallel rank, gated to a single model-parallel writer because the per-DP-rank state is
+    identical across the tensor/pipeline/context ranks of a DP replica. Load, by contrast, restores
+    on *every* rank: each tensor/pipeline/context rank pulls from its own data iterator (e.g.
+    ``qwen3_vl`` ``get_batch``), so all of them must be rewound to the saved position.
+
+    Restore failure modes are deliberately loud. If the dataloader state directory is absent
+    entirely, the checkpoint predates dataloader-state saving and the dataloader starts fresh. But
+    if the directory exists while the current rank's state file does not, the data-parallel size
+    almost certainly changed since the checkpoint was saved; rather than silently resume with a
+    different data order, this raises.
+
+    Restoring is only correct when the task encoder is deterministic per sample (Energon replays the
+    samples since the last checkpoint by re-running the pipeline) — see
+    :meth:`megatron.bridge.data.energon.base_energon_datamodule.EnergonDataloader.restore_state`.
+
+    Args:
+        train_iterator: The training data iterator (built after the model checkpoint load).
+        iteration: The iteration the run resumed from (used to locate the state file).
+        dataloader_load_path: Base directory the dataloader state was saved under. ``None`` or empty
+            disables restore.
+        pg_collection: Process groups, used to resolve the per-DP-rank state file.
+        allow_restart: On a data-parallel size or loader worker count mismatch, start the stream from
+            the first batch with a warning instead of raising.
+    """
+    if not dataloader_load_path:
+        return
+    # VPP yields a list of iterators; dataloader-state save/restore handles the single-iterator case.
+    # A rank without a restorable iterator (e.g. a middle pipeline stage) still takes part in the
+    # cross-rank agreement below, so it must not return early once the state dir exists.
+    iterable = None if isinstance(train_iterator, list) else getattr(train_iterator, "iterable", None)
+    if iterable is not None and not hasattr(iterable, "restore_state"):
+        iterable = None
+
+    if not os.path.isdir(dataloader_load_path):
+        # No dataloader state dir at all: the checkpoint predates this feature. Start fresh, loudly --
+        # the run will replay the stream from its first batch.
+        msg = (
+            f"WARNING: no dataloader state under {dataloader_load_path}; the training data stream restarts "
+            f"from its first batch (the checkpoint predates dataloader-state saving)."
+        )
+        print_rank_0(msg)
+        logger.warning(msg)
+        return
+
+    iter_dir = get_checkpoint_name(dataloader_load_path, iteration)
+    if not os.path.isdir(iter_dir):
+        # The state dir exists (later saves wrote state) but not for this iteration: it was saved
+        # before dataloader-state saving existed, e.g. a rewind to an older checkpoint.
+        msg = (
+            f"WARNING: no dataloader state at {iter_dir}; the training data stream restarts from its "
+            f"first batch (iteration {iteration} was saved without dataloader state)."
+        )
+        print_rank_0(msg)
+        logger.warning(msg)
+        return
+
+    # Decide locally, then agree across all ranks: ranks that restore and ranks that do not would
+    # diverge, and a rank that raises while others continue into a collective hangs the job.
+    reason = None
+    state = None
+    dp_size = get_pg_size(pg_collection.dp)
+    n_files = len([f for f in os.listdir(iter_dir) if f.startswith("train_dataloader_dprank")])
+    if iterable is None:
+        pass
+    elif n_files != dp_size:
+        reason = f"it holds {n_files} per-data-parallel-rank state file(s), this run has data-parallel size {dp_size}"
+    else:
+        dp_rank = get_pg_rank(pg_collection.dp)
+        data_state_load_path = os.path.join(iter_dir, f"train_dataloader_dprank{dp_rank:03d}.pt")
+        if not os.path.isfile(data_state_load_path):
+            reason = f"the state file for dp_rank={dp_rank} is missing"
+        else:
+            loaded = torch.load(data_state_load_path, map_location="cpu", weights_only=False)
+            state = loaded["dataloader_state_dict"]
+            saved_fp = loaded.get("data_fingerprint")
+            current_fp = getattr(iterable, "data_fingerprint", None)
+            if saved_fp is not None and current_fp is not None and saved_fp != current_fp:
+                reason = (
+                    f"the training data changed since the state was saved (fingerprint {saved_fp} -> "
+                    f"{current_fp}, e.g. a dataset was added, dropped or reweighted)"
+                )
+            elif hasattr(iterable, "state_mismatch"):
+                reason = iterable.state_mismatch(state)
+    if torch.distributed.is_initialized():
+        flag = torch.tensor(
+            [0 if reason is None else 1], dtype=torch.int, device="cuda" if torch.cuda.is_available() else "cpu"
+        )
+        torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
+        if flag.item() and reason is None:
+            reason = "another rank could not restore its state"
+
+    if reason is not None:
+        msg = (
+            f"Cannot restore the dataloader state from {iter_dir}: {reason}. Resuming would silently "
+            f"change the training data order."
+        )
+        if not allow_restart:
+            raise RuntimeError(msg + " Set dataset.allow_dataloader_restart=true to restart the stream instead.")
+        msg = f"WARNING: {msg} allow_dataloader_restart is set: the stream restarts from its first batch."
+        print_rank_0(msg)
+        logger.warning(msg)
+        return
+
+    if iterable is None:
+        return
+    print_rank_0(f"restoring dataloader state at iteration {iteration} from {iter_dir}")
+    iterable.restore_state(state)
 
 
 def save_tokenizer_assets(
@@ -2908,6 +3103,10 @@ def _load_base_checkpoint(
     Returns:
         Tuple of (state_dict, checkpoint_name, release, ckpt_type).
     """
+    # save_checkpoint writes dataloader state to "{checkpoint.save}/energon/iter_N", a sibling of the
+    # iter_N model dirs. Each branch passes the root of the checkpoint it selects to _record_dataloader_state_dir.
+    _record_dataloader_state_dir(checkpointing_context, None)
+
     # Resolve which iteration to load
     iteration, release = _resolve_checkpoint_iteration(
         load_dir=load_dir,
@@ -2918,6 +3117,9 @@ def _load_base_checkpoint(
     # and skip non-persistent checkpoint and tracker file logic.
     if iteration == _DIRECT_ITERATION_DIR_SENTINEL:
         checkpoint_path = load_dir
+        # load_dir is the iter_N dir itself, so the checkpoint root (holding the energon/ sibling) is
+        # one level up.
+        _record_dataloader_state_dir(checkpointing_context, os.path.dirname(os.path.normpath(load_dir)))
         ckpt_format = _get_checkpoint_format(checkpoint_path)
         if not rank0:
             print_rank_0(f" loading {ckpt_format} checkpoint directly from {checkpoint_path}")
@@ -2966,6 +3168,13 @@ def _load_base_checkpoint(
 
     if non_persistent_iteration != -1:  # there is a non-persistent checkpoint
         if non_persistent_iteration >= iteration:
+            # Dataloader state sits under the checkpoint.save of the run that wrote it. A local
+            # non-persistent checkpoint is this run's own (checkpoint.save); a global one is read
+            # from {load}/non_persistent, so its run's state is under load_dir.
+            _record_dataloader_state_dir(
+                checkpointing_context,
+                load_dir if (ckpt_cfg.non_persistent_ckpt_type == "global" and load_dir) else ckpt_cfg.save,
+            )
             return _load_non_persistent_base_checkpoint(
                 non_persistent_global_dir,
                 ckpt_cfg,
@@ -2992,6 +3201,9 @@ def _load_base_checkpoint(
             sys.exit()
 
         return None, "", False, None
+
+    # load_dir is already the root dir of a persistent checkpoint
+    _record_dataloader_state_dir(checkpointing_context, load_dir)
 
     # Determine the checkpoint format from config, assert it matches auto-detected.
     checkpoint_path = get_checkpoint_name(load_dir, iteration, release)

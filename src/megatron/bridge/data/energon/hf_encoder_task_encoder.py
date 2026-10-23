@@ -19,6 +19,7 @@ in a single ``processor()`` call (e.g. Gemma3-VL, Ministral3, GLM-4.5V).
 """
 
 import dataclasses
+import functools
 import logging
 import re
 from dataclasses import dataclass, field
@@ -26,7 +27,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
-from megatron.energon import Batch, DefaultTaskEncoder, SkipSample
+from megatron.energon import Batch, DefaultTaskEncoder, SkipSample, WorkerConfig
+from megatron.energon.task_encoder.base import stateless
 
 from megatron.bridge.data.energon.task_encoder_utils import (
     IGNORE_INDEX,
@@ -43,6 +45,27 @@ from megatron.bridge.training.utils.visual_inputs import GenericVisualInputs
 logger = logging.getLogger(__name__)
 
 
+def stateless_restore_seeds(fn):
+    """Mark ``encode_sample`` stateless for energon, reseeding the global RNGs per sample inside a loader.
+
+    A resumed packed run re-encodes each worker's packing buffer from restore keys, which energon
+    allows only for a stateless ``encode_sample``. Energon's ``stateless(restore_seeds=True)`` also
+    seeds the global RNGs from the worker seed and sample index, so a re-encoded sample comes out
+    identical -- but it needs an active energon worker config. Outside a loader (unit tests, offline
+    scripts calling ``encode_sample`` directly) the function runs unseeded, exactly as before.
+    """
+    seeded = stateless(fn, restore_seeds=True)
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        if WorkerConfig.active_worker_config is None:
+            return fn(self, *args, **kwargs)
+        return seeded(self, *args, **kwargs)
+
+    wrapper.__stateless__ = True
+    return wrapper
+
+
 @dataclass
 class HFEncoderTaskSample:
     """Encoded sample for a generic HF-encoder VLM."""
@@ -53,6 +76,10 @@ class HFEncoderTaskSample:
     labels: torch.Tensor  # [seq_len]
     loss_mask: torch.Tensor  # [seq_len]
     visual_tensors: Dict[str, torch.Tensor] = field(default_factory=dict)
+    # The input sample's energon restore key, extended by energon as the sample moves through the
+    # pipeline. A resumed packed run rebuilds each worker's packing buffer from these keys; without
+    # the field energon records None and the restore fails in the loader workers.
+    __restore_key__: Tuple = ()
 
 
 @dataclass
@@ -293,6 +320,8 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
                 visual_tensors[key] = val if isinstance(val, torch.Tensor) else torch.tensor(val)
         return visual_tensors
 
+    # Stateless so a packed run can resume: energon re-encodes the packing buffer from restore keys.
+    @stateless_restore_seeds
     def encode_sample(self, sample: ChatMLSample) -> HFEncoderTaskSample:
         """Encode a single ChatML sample into model-ready tensors.
 
@@ -446,6 +475,7 @@ class HFEncoderVLMTaskEncoder(DefaultTaskEncoder[ChatMLSample, HFEncoderTaskSamp
         return HFEncoderTaskSample(
             __key__=sample.__key__,
             __subflavors__=sample.__subflavors__,
+            __restore_key__=sample.__restore_key__,
             input_ids=torch.from_numpy(input_ids_np.copy()),
             labels=torch.from_numpy(labels_np.copy()),
             loss_mask=torch.from_numpy(loss_mask_np.copy()),

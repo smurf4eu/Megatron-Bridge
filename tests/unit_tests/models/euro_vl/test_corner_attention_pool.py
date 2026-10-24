@@ -175,3 +175,123 @@ class TestValidation:
         out = pool.to(torch.bfloat16)(frame.to(torch.bfloat16), grid)
         assert out.dtype == torch.bfloat16
         torch.testing.assert_close(out.float(), ref, rtol=2e-2, atol=2e-2)
+
+
+def _video(t: int, h: int, w: int, seed: int) -> torch.Tensor:
+    return torch.cat([_frame(h, w, seed=seed * 100 + i) for i in range(t)])
+
+
+def _temporal_pair():
+    """A plain pool and a temporal pool with identical shared weights."""
+    base = _pool()
+    temporal = _pool(temporal=True)
+    temporal.load_state_dict(base.state_dict(), strict=False)
+    return base, temporal
+
+
+def _randomize_temporal(pool: CornerAttentionPool, seed: int = 1) -> None:
+    g = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        pool.kt_proj.weight.copy_(torch.randn(DIM, DIM, generator=g))
+        pool.vt_proj.weight.copy_(torch.randn(DIM, DIM, generator=g))
+
+
+@pytest.mark.unit
+class TestTemporal:
+    """CAP-T: frame-to-frame change into keys and values, zero-init."""
+
+    def _pack(self):
+        # Two videos in one pack: 3 frames of 6x6, then 2 frames of 3x9.
+        feats = torch.cat([_video(3, 6, 6, seed=1), _video(2, 3, 9, seed=2)])
+        grids = torch.tensor([[6, 6]] * 3 + [[3, 9]] * 2)
+        return feats, grids, torch.tensor([3, 2])
+
+    def test_step0_equals_the_base_pool_exactly(self):
+        base, temporal = _temporal_pair()
+        feats, grids, fpv = self._pack()
+        assert torch.equal(temporal(feats, grids, frames_per_video=fpv), base(feats, grids))
+
+    def test_new_weights_start_at_zero_and_reset_keeps_them_zero(self):
+        pool = _pool(temporal=True)
+        _randomize_temporal(pool)
+        pool.reset_parameters()
+        assert pool.kt_proj.weight.abs().sum() == 0 and pool.vt_proj.weight.abs().sum() == 0
+        assert pool.kt_proj.bias is None and pool.vt_proj.bias is None
+
+    def test_first_frame_of_each_video_has_zero_delta(self):
+        pool = _pool(temporal=True)
+        feats, grids, fpv = self._pack()
+        delta = pool.frame_deltas(feats, grids, fpv)
+        assert torch.equal(delta[:36], torch.zeros(36, DIM))  # video 1, frame 1 (6x6)
+        assert torch.equal(delta[108:135], torch.zeros(27, DIM))  # video 2, frame 1 (3x9)
+        torch.testing.assert_close(delta[36:72], feats[36:72] - feats[0:36])  # frame 2 - frame 1
+        torch.testing.assert_close(delta[135:162], feats[135:162] - feats[108:135])
+
+    def test_videos_do_not_leak_into_each_other(self):
+        pool = _pool(temporal=True)
+        _randomize_temporal(pool)
+        a, b = _video(3, 6, 6, seed=1), _video(2, 6, 6, seed=2)
+        grids = torch.tensor([[6, 6]] * 5)
+        ab = pool(torch.cat([a, b]), grids, frames_per_video=torch.tensor([3, 2]))
+        ba = pool(torch.cat([b, a]), grids, frames_per_video=torch.tensor([2, 3]))
+        wa, wb = 3 * 4, 2 * 4  # 4 windows per 6x6 frame
+        torch.testing.assert_close(ab[:wa], ba[wb:])
+        torch.testing.assert_close(ab[wa:], ba[:wb])
+        alone = pool(a, grids[:3], frames_per_video=torch.tensor([3]))
+        torch.testing.assert_close(ab[:wa], alone)
+
+    def test_single_frame_video_equals_the_base_pool(self):
+        base, temporal = _temporal_pair()
+        _randomize_temporal(temporal)
+        f = _frame(6, 9)
+        torch.testing.assert_close(
+            temporal(f, torch.tensor([[6, 9]]), frames_per_video=torch.tensor([1])), base(f, torch.tensor([[6, 9]]))
+        )
+
+    def test_reversed_clip_differs_only_with_temporal_weights(self):
+        base, temporal = _temporal_pair()
+        frames = [_frame(6, 6, seed=s) for s in range(3)]
+        fwd, rev = torch.cat(frames), torch.cat(frames[::-1])
+        grids, fpv = torch.tensor([[6, 6]] * 3), torch.tensor([3])
+        # Base / zero-init: each frame's tokens depend only on that frame, so reversal just reorders them.
+        out_f, out_r = temporal(fwd, grids, frames_per_video=fpv), temporal(rev, grids, frames_per_video=fpv)
+        torch.testing.assert_close(out_f[4:8], out_r[4:8])  # middle frame identical
+        _randomize_temporal(temporal)
+        out_f, out_r = temporal(fwd, grids, frames_per_video=fpv), temporal(rev, grids, frames_per_video=fpv)
+        assert not torch.allclose(out_f[4:8], out_r[4:8])  # the middle frame now sees which way it moved
+
+    def test_gradients_reach_the_temporal_weights_from_step0(self):
+        pool = _pool(temporal=True)
+        feats, grids, fpv = self._pack()
+        pool(feats, grids, frames_per_video=fpv).pow(2).sum().backward()
+        assert pool.kt_proj.weight.grad.abs().sum() > 0
+        assert pool.vt_proj.weight.grad.abs().sum() > 0
+
+    def test_needs_frames_per_video(self):
+        pool = _pool(temporal=True)
+        feats, grids, _ = self._pack()
+        with pytest.raises(ValueError, match="frames_per_video"):
+            pool(feats, grids)
+
+    @pytest.mark.parametrize("fpv", [[3, 3], [2, 2], [5, 0], [6, -1]])
+    def test_bad_frames_per_video_raises(self, fpv):
+        pool = _pool(temporal=True)
+        feats, grids, _ = self._pack()
+        with pytest.raises(ValueError, match="does not cover"):
+            pool(feats, grids, frames_per_video=torch.tensor(fpv))
+
+    def test_mixed_grids_inside_one_video_raise(self):
+        pool = _pool(temporal=True)
+        feats, grids, _ = self._pack()
+        with pytest.raises(ValueError, match="share one grid"):
+            pool(feats, grids, frames_per_video=torch.tensor([5]))
+
+    def test_plain_pool_ignores_frames_per_video(self):
+        pool = _pool()
+        feats, grids, fpv = self._pack()
+        assert torch.equal(pool(feats, grids, frames_per_video=fpv), pool(feats, grids))
+        assert not hasattr(pool, "kt_proj")
+
+    def test_temporal_flag_must_be_bool(self):
+        with pytest.raises(ValueError, match="temporal must be a bool"):
+            _pool(temporal=1)

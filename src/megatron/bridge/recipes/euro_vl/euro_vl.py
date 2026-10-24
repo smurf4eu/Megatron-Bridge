@@ -771,6 +771,12 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     video_pool_pixels = os.environ.get("EUROVL_VIDEO_POOL_PIXELS") or None
     if video_pool_pixels is not None and video_pool is None:
         raise ValueError("EUROVL_VIDEO_POOL_PIXELS is only valid with EUROVL_VIDEO_POOL set")
+    # EUROVL_VIDEO_POOL_TEMPORAL=1 adds the frame-to-frame input to the pool (CAP-T); 0/unset = off.
+    video_pool_temporal = os.environ.get("EUROVL_VIDEO_POOL_TEMPORAL") or "0"
+    if video_pool_temporal not in ("0", "1"):
+        raise ValueError(f"EUROVL_VIDEO_POOL_TEMPORAL={video_pool_temporal!r}; expected 0 or 1")
+    if video_pool_temporal == "1" and video_pool is None:
+        raise ValueError("EUROVL_VIDEO_POOL_TEMPORAL is only valid with EUROVL_VIDEO_POOL set")
     if video_pool is not None:
         from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
 
@@ -788,6 +794,7 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
             )
         policy = video_policies[video_pool_pixels]
         cfg.model.video_pool = video_pool
+        cfg.model.video_pool_temporal = video_pool_temporal == "1"
         # Recorded on the model so the exported config.json reproduces the frame policy at eval time.
         cfg.model.video_budget_merge_kernel_size = policy["video_budget_merge_kernel_size"]
         cfg.model.video_min_pixels = policy["min_pixels"]

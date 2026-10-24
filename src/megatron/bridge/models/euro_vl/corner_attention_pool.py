@@ -41,6 +41,14 @@ softmax cancels it, so it could never learn anything.
 
 Memory: the window gather and the per-head einsums materialise about 9x the input features
 (measured on CPU); for a full 8K video pack in bf16 that is ~1 GB, small next to the encoder.
+
+**Temporal input (CAP-T, opt-in ``temporal=True``).** Each patch also contributes its change since
+the same patch in the previous frame of its video, ``delta_t = x_t - x_{t-1}`` (zero on a video's
+first frame), through two extra projections added to the keys and values:
+``k = k_proj(x) + kt_proj(delta)``, ``v = v_proj(x) + vt_proj(delta)``. Both start at zero, so
+CAP-T is exactly its base pool at step 0. Frames of one video share one grid (the processor
+resizes a clip uniformly), so patches line up across frames; ``frames_per_video`` gives the video
+boundaries inside a packed batch.
 """
 
 import math
@@ -64,7 +72,9 @@ class CornerAttentionPool(nn.Module):
     # pixel-unshuffle merge (row-major over the 2x2 kernel): TL, TR, BL, BR.
     _CORNERS: tuple[tuple[int, ...], ...] = ((0, 1, 3, 4), (1, 2, 4, 5), (3, 4, 6, 7), (4, 5, 7, 8))
 
-    def __init__(self, *, dim: int, num_heads: int, window: int = 3, outside_bias_init: float = -8.0) -> None:
+    def __init__(
+        self, *, dim: int, num_heads: int, window: int = 3, outside_bias_init: float = -8.0, temporal: bool = False
+    ) -> None:
         super().__init__()
         if not isinstance(window, int) or isinstance(window, bool) or window != 3:
             raise ValueError(f"CornerAttentionPool supports window=3 only, got {window!r}")
@@ -72,6 +82,8 @@ class CornerAttentionPool(nn.Module):
             raise ValueError(f"num_heads must be a positive int, got {num_heads!r}")
         if dim % num_heads != 0:
             raise ValueError(f"dim {dim} must be divisible by num_heads {num_heads}")
+        if not isinstance(temporal, bool):
+            raise ValueError(f"temporal must be a bool, got {temporal!r}")
         self.dim = dim
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
@@ -79,6 +91,7 @@ class CornerAttentionPool(nn.Module):
         self.num_corners = len(self._CORNERS)
         self.window_area = window * window
         self.outside_bias_init = outside_bias_init
+        self.temporal = temporal
 
         self.q_proj = nn.Linear(dim, dim, bias=True)
         self.k_proj = nn.Linear(dim, dim, bias=False)
@@ -86,6 +99,10 @@ class CornerAttentionPool(nn.Module):
         self.o_proj = nn.Linear(dim, dim, bias=True)
         # Learned position bias: the only way the pool knows where a patch sits in the window.
         self.pos_bias = nn.Parameter(torch.empty(self.num_corners, num_heads, self.window_area))
+        if temporal:
+            # Frame-to-frame change into keys and values; zero-init so step 0 equals the base pool.
+            self.kt_proj = nn.Linear(dim, dim, bias=False)
+            self.vt_proj = nn.Linear(dim, dim, bias=False)
 
         self.reset_parameters()
 
@@ -109,6 +126,9 @@ class CornerAttentionPool(nn.Module):
         nn.init.eye_(self.o_proj.weight)
         nn.init.zeros_(self.o_proj.bias)
         nn.init.zeros_(self.k_proj.weight)
+        if self.temporal:
+            nn.init.zeros_(self.kt_proj.weight)
+            nn.init.zeros_(self.vt_proj.weight)
         self.q_proj.reset_parameters()
         with torch.no_grad():
             inside = (self.corner_mean > 0).to(self.pos_bias.device)  # [corners, 9]
@@ -154,12 +174,47 @@ class CornerAttentionPool(nn.Module):
             return features.new_zeros((0, self.window_area, self.dim))
         return torch.cat(chunks, dim=0)
 
-    def forward(self, features: torch.Tensor, grid_hws: torch.Tensor) -> torch.Tensor:
+    def frame_deltas(
+        self, features: torch.Tensor, grid_hws: torch.Tensor, frames_per_video: torch.Tensor
+    ) -> torch.Tensor:
+        """``[N, dim]`` change of every patch since the same patch in its video's previous frame.
+
+        The first frame of each video gets zeros. Raises if ``frames_per_video`` does not cover the
+        frames exactly or if a video's frames have different grids (patches would not line up).
+        """
+        grids = [(int(h), int(w)) for h, w in grid_hws.tolist()]
+        frames_per_video = torch.as_tensor(frames_per_video)
+        if frames_per_video.is_floating_point() or frames_per_video.dtype == torch.bool:
+            raise ValueError(f"frames_per_video must hold integer frame counts, got dtype {frames_per_video.dtype}")
+        counts = [int(c) for c in frames_per_video.reshape(-1).tolist()]
+        if any(c <= 0 for c in counts) or sum(counts) != len(grids):
+            raise ValueError(f"frames_per_video {counts} does not cover the {len(grids)} frames")
+        prev_index = torch.arange(features.shape[0], device=features.device)
+        start = 0
+        frame = 0
+        for count in counts:
+            first = grids[frame]
+            if any(g != first for g in grids[frame : frame + count]):
+                raise ValueError(f"frames of one video must share one grid, got {grids[frame : frame + count]}")
+            n = first[0] * first[1]
+            # Frame i > 0 of the video reads its previous frame, n patches earlier; frame 0 reads itself.
+            prev_index[start + n : start + count * n] -= n
+            start += count * n
+            frame += count
+        if start != features.shape[0]:
+            raise ValueError(f"grids cover {start} patches but {features.shape[0]} were given")
+        return features - features.index_select(0, prev_index)
+
+    def forward(
+        self, features: torch.Tensor, grid_hws: torch.Tensor, frames_per_video: torch.Tensor | None = None
+    ) -> torch.Tensor:
         """Pool ``[N, dim]`` raw patch features into ``[N/9, 4*dim]`` corner-glued tokens.
 
         Args:
             features: Raw (pre-merge) patch features of all frames, frame-major, ``[N, dim]``.
             grid_hws: Per-frame patch grid ``[F, 2]`` (h, w) in patches.
+            frames_per_video: Frames of each video, in order (``video_grid_thw[:, 0]``). Required
+                by a temporal pool; ignored otherwise.
 
         Returns:
             One row per 3x3 window, in frame-major row-major window order, holding the four
@@ -175,8 +230,16 @@ class CornerAttentionPool(nn.Module):
         corner_mean = self.corner_mean.to(device=win.device, dtype=win.dtype)
         queries = torch.einsum("cp,wpd->wcd", corner_mean, win)  # [W, 4, dim]
         q = self.q_proj(queries).view(num_windows, self.num_corners, heads, head_dim)
-        k = self.k_proj(win).view(num_windows, self.window_area, heads, head_dim)
-        v = self.v_proj(win).view(num_windows, self.window_area, heads, head_dim)
+        k = self.k_proj(win)
+        v = self.v_proj(win)
+        if self.temporal:
+            if frames_per_video is None:
+                raise ValueError("a temporal CornerAttentionPool needs frames_per_video (video boundaries)")
+            delta_win = self.windows(self.frame_deltas(features, grid_hws, frames_per_video), grid_hws)
+            k = k + self.kt_proj(delta_win)
+            v = v + self.vt_proj(delta_win)
+        k = k.view(num_windows, self.window_area, heads, head_dim)
+        v = v.view(num_windows, self.window_area, heads, head_dim)
 
         scores = torch.einsum("wchd,wphd->wchp", q, k) / math.sqrt(head_dim)  # [W, 4, heads, 9]
         scores = scores + self.pos_bias.to(scores.dtype).unsqueeze(0)
@@ -186,4 +249,7 @@ class CornerAttentionPool(nn.Module):
         return out.reshape(num_windows, self.num_corners * self.dim)
 
     def extra_repr(self) -> str:
-        return f"dim={self.dim}, num_heads={self.num_heads}, window={self.window}, corners={self.num_corners}"
+        return (
+            f"dim={self.dim}, num_heads={self.num_heads}, window={self.window}, corners={self.num_corners}, "
+            f"temporal={self.temporal}"
+        )

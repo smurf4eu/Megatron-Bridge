@@ -35,7 +35,12 @@ from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLTextModel
 from megatron.bridge.models.euro_vl.configuration_euro_vl import EuroVLConfig
 from megatron.bridge.models.euro_vl.corner_attention_pool import CornerAttentionPool
 from megatron.bridge.models.euro_vl.moonvit.modeling_moonvit import MoonVitPretrainedModel
-from megatron.bridge.models.euro_vl.video_pool import build_video_pool, encode_video_frames, video_spatial_merge_size
+from megatron.bridge.models.euro_vl.video_pool import (
+    build_video_pool,
+    check_video_pool_flags,
+    encode_video_frames,
+    video_spatial_merge_size,
+)
 
 
 # Supported LLM backbones, keyed by ``text_config.model_type`` -> whether the backbone has
@@ -183,6 +188,7 @@ class EuroVLForConditionalGeneration(PreTrainedModel, GenerationMixin):
         self.vision_tower = MoonVitPretrainedModel(config.vision_config)
         self.multi_modal_projector = EuroVLMultiModalProjector(config)
         # Opt-in video pooling (same module and name as the Megatron model, so weights map 1:1).
+        check_video_pool_flags(config)
         if getattr(config, "video_pool", None) is not None:
             self.video_pool = build_video_pool(config)
             for child in self.video_pool.children():
@@ -270,7 +276,11 @@ class EuroVLForConditionalGeneration(PreTrainedModel, GenerationMixin):
         frame_grid_hws = torch.tensor(frame_grids, dtype=video_grid_thw.dtype, device=video_grid_thw.device)
         vision_dtype = next(self.vision_tower.parameters()).dtype
         features = encode_video_frames(
-            self.vision_tower, pixel_values_videos.to(vision_dtype), frame_grid_hws, getattr(self, "video_pool", None)
+            self.vision_tower,
+            pixel_values_videos.to(vision_dtype),
+            frame_grid_hws,
+            getattr(self, "video_pool", None),
+            frames_per_video=video_grid_thw[:, 0],
         )
         return self.multi_modal_projector(features)
 

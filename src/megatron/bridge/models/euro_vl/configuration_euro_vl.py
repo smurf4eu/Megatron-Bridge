@@ -72,6 +72,8 @@ class EuroVLConfig(PretrainedConfig):
             (the equal-pixel CornerAttentionPool arm).
         video_min_pixels: Per-frame pixel floor the video processor trained with; ``None`` keeps the
             processor default (40,000).
+        video_pool_temporal: Add each patch's change since the previous frame to the pool's keys
+            and values (CAP-T). Only meaningful with ``video_pool`` set.
     """
 
     model_type = "euro_vl"
@@ -94,6 +96,7 @@ class EuroVLConfig(PretrainedConfig):
         video_pool_num_heads: int = 16,
         video_budget_merge_kernel_size: int | None = None,
         video_min_pixels: int | None = None,
+        video_pool_temporal: bool = False,
         **kwargs,
     ):
         # Vision sub-config (dict -> object, or default MoonViT-SO-400M).
@@ -133,5 +136,6 @@ class EuroVLConfig(PretrainedConfig):
         self.video_pool_num_heads = video_pool_num_heads
         self.video_budget_merge_kernel_size = video_budget_merge_kernel_size
         self.video_min_pixels = video_min_pixels
+        self.video_pool_temporal = video_pool_temporal
 
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)

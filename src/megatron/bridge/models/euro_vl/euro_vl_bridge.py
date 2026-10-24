@@ -129,6 +129,7 @@ class EuroVLBridge(MegatronModelBridge):
         provider.video_pool_num_heads = getattr(hf_config, "video_pool_num_heads", 16)
         provider.video_budget_merge_kernel_size = getattr(hf_config, "video_budget_merge_kernel_size", None)
         provider.video_min_pixels = getattr(hf_config, "video_min_pixels", None)
+        provider.video_pool_temporal = bool(getattr(hf_config, "video_pool_temporal", False))
 
         return provider
 
@@ -147,6 +148,7 @@ class EuroVLBridge(MegatronModelBridge):
         hf_config["video_pool_num_heads"] = getattr(provider, "video_pool_num_heads", 16)
         hf_config["video_budget_merge_kernel_size"] = getattr(provider, "video_budget_merge_kernel_size", None)
         hf_config["video_min_pixels"] = getattr(provider, "video_min_pixels", None)
+        hf_config["video_pool_temporal"] = bool(getattr(provider, "video_pool_temporal", False))
         return hf_config
 
     # Vocab-row keys that differ in size between HF (real vocab) and Megatron (padded for TP).

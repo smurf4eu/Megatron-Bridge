@@ -644,3 +644,146 @@ def test_budget_window_refused_on_a_stock_checkpoint(tmp_path, monkeypatch):
     """Window 3 on the 2x2 path would plan 2.25x the tokens the budget assumes."""
     with pytest.raises(ValueError, match="only valid for a pooled checkpoint"):
         _video_processor_from(tmp_path, None, monkeypatch, video_budget_merge_kernel_size=3)
+
+
+def _temporal_config() -> EuroVLConfig:
+    cfg = _euro_vl_config("corner_attention")
+    cfg.video_pool_temporal = True
+    return cfg
+
+
+@pytest.mark.unit
+class TestTemporalPlumbing:
+    """CAP-T through build_video_pool, encode_video_frames, the HF model, the bridge and the recipe."""
+
+    def test_build_reads_the_flag(self):
+        assert build_video_pool(_temporal_config()).temporal is True
+        assert build_video_pool(_euro_vl_config("corner_attention")).temporal is False
+        old = _euro_vl_config("corner_attention")
+        old.video_pool_temporal = None  # an older config that serialised the absence as null
+        assert build_video_pool(old).temporal is False
+
+    def test_encode_passes_video_boundaries(self):
+        torch.manual_seed(0)
+        tower = MoonVitPretrainedModel(_vision_config()).eval()
+        pool = build_video_pool(_temporal_config())
+        with torch.no_grad():
+            for p in (pool.kt_proj.weight, pool.vt_proj.weight):
+                p.normal_()
+        pixels = _frames(3, 6, 9)
+        grid = torch.tensor([[6, 9]] * 3)
+        with torch.no_grad():
+            one = encode_video_frames(tower, pixels, grid, pool, frames_per_video=torch.tensor([3]))
+            three = encode_video_frames(tower, pixels, grid, pool, frames_per_video=torch.tensor([1, 1, 1]))
+        # Same frames, but as three one-frame videos there is no motion: only the first frame matches.
+        torch.testing.assert_close(one[:6], three[:6])
+        assert not torch.allclose(one[6:], three[6:])
+        with pytest.raises(ValueError, match="frames_per_video"):
+            encode_video_frames(tower, pixels, grid, pool)
+
+    def test_hf_model_with_temporal_pool_runs_and_starts_as_cap(self):
+        torch.manual_seed(0)
+        cap = EuroVLForConditionalGeneration(_euro_vl_config("corner_attention")).eval()
+        cap_t = EuroVLForConditionalGeneration(_temporal_config()).eval()
+        cap_t.load_state_dict(cap.state_dict(), strict=False)
+        num_frames, h, w = 3, 6, 9
+        input_ids = _video_prompt(num_frames, (h // 3) * (w // 3))
+        kwargs = dict(
+            input_ids=input_ids,
+            pixel_values_videos=_frames(num_frames, h, w),
+            video_grid_thw=torch.tensor([[num_frames, h, w]]),
+        )
+        with torch.no_grad():
+            torch.testing.assert_close(cap_t(**kwargs).logits, cap(**kwargs).logits)
+
+    def test_cap_checkpoint_into_cap_t_keeps_weights_and_zeros_the_new_ones(self, tmp_path):
+        torch.manual_seed(0)
+        cap = EuroVLForConditionalGeneration(_euro_vl_config("corner_attention"))
+        with torch.no_grad():
+            cap.video_pool.k_proj.weight.add_(0.5)  # a trained, non-init value
+        cap.save_pretrained(tmp_path)
+        model = EuroVLForConditionalGeneration.from_pretrained(tmp_path, config=_temporal_config())
+        torch.testing.assert_close(model.video_pool.k_proj.weight, cap.video_pool.k_proj.weight)
+        assert torch.all(model.video_pool.kt_proj.weight == 0) and torch.all(model.video_pool.vt_proj.weight == 0)
+
+    def test_cap_t_round_trips_through_save_pretrained(self, tmp_path):
+        torch.manual_seed(0)
+        model = EuroVLForConditionalGeneration(_temporal_config())
+        with torch.no_grad():
+            model.video_pool.kt_proj.weight.add_(0.25)
+        model.save_pretrained(tmp_path)
+        loaded = EuroVLForConditionalGeneration.from_pretrained(tmp_path)
+        assert loaded.config.video_pool_temporal is True
+        torch.testing.assert_close(loaded.video_pool.kt_proj.weight, model.video_pool.kt_proj.weight)
+
+    def test_bridge_round_trips_the_flag(self):
+        provider = EuroVLBridge().provider_bridge(SimpleNamespace(config=_temporal_config()))
+        assert provider.video_pool_temporal is True
+        assert EuroVLBridge.megatron_to_hf_config(provider)["video_pool_temporal"] is True
+        old = _euro_vl_config("corner_attention")
+        delattr(old, "video_pool_temporal")
+        assert EuroVLBridge().provider_bridge(SimpleNamespace(config=old)).video_pool_temporal is False
+
+    def test_mapping_registry_covers_the_temporal_weights(self):
+        bridge = EuroVLBridge()
+        bridge.hf_config = _temporal_config()
+        registry = bridge.mapping_registry()
+        for name in ("video_pool.kt_proj.weight", "video_pool.vt_proj.weight"):
+            assert registry.megatron_to_hf_lookup(name) is not None, name
+
+
+@pytest.mark.unit
+class TestRecipeTemporal:
+    """EUROVL_VIDEO_POOL_TEMPORAL on the SFT recipe (cluster only)."""
+
+    @pytest.fixture
+    def recipes(self):
+        import os
+
+        from megatron.bridge.recipes.euro_vl import euro_vl as recipes
+
+        needed = (recipes.QWEN3_EUROVL_HF, f"{recipes.EUROVL_RUNS}/qwen3_pa_pyav_vect/iter_0003720/")
+        if not all(os.path.isdir(p) for p in needed):
+            pytest.skip("needs the Qwen3EuroVL processor and PA checkpoint (cluster only)")
+        return recipes
+
+    def test_flag_sets_the_model_field_with_either_pixel_policy(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_TEMPORAL", "1")
+        for pixels in ("tokens", "control"):
+            monkeypatch.setenv("EUROVL_VIDEO_POOL_PIXELS", pixels)
+            assert recipes.qwen3_euro_vl_2b_sft_config().model.video_pool_temporal is True
+
+    def test_default_is_off(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.delenv("EUROVL_VIDEO_POOL_TEMPORAL", raising=False)
+        assert recipes.qwen3_euro_vl_2b_sft_config().model.video_pool_temporal is False
+
+    def test_needs_a_pool(self, recipes, monkeypatch):
+        monkeypatch.delenv("EUROVL_VIDEO_POOL", raising=False)
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_TEMPORAL", "1")
+        with pytest.raises(ValueError, match="only valid with EUROVL_VIDEO_POOL"):
+            recipes.qwen3_euro_vl_2b_sft_config()
+
+    @pytest.mark.parametrize("bad", ["true", "2", "yes"])
+    def test_bad_values_raise(self, recipes, monkeypatch, bad):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_TEMPORAL", bad)
+        with pytest.raises(ValueError, match="EUROVL_VIDEO_POOL_TEMPORAL"):
+            recipes.qwen3_euro_vl_2b_sft_config()
+
+
+@pytest.mark.unit
+def test_temporal_flag_without_a_pool_is_refused():
+    cfg = _euro_vl_config(None)
+    cfg.video_pool_temporal = True
+    with pytest.raises(ValueError, match="video_pool_temporal is set but video_pool is None"):
+        EuroVLForConditionalGeneration(cfg)
+
+
+@pytest.mark.unit
+def test_fractional_frame_counts_are_refused():
+    pool = build_video_pool(_temporal_config())
+    feats = torch.randn(2 * 6 * 9, VIT_HIDDEN)
+    with pytest.raises(ValueError, match="integer frame counts"):
+        pool(feats, torch.tensor([[6, 9], [6, 9]]), frames_per_video=torch.tensor([1.5, 0.5]))

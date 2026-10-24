@@ -38,7 +38,8 @@ def build_video_pool(config: Any) -> nn.Module:
 
     Args:
         config: Provider or HF config with ``video_pool`` set, ``vision_config.hidden_size``,
-            ``video_merge_kernel_size`` and ``video_pool_num_heads``.
+            ``video_merge_kernel_size`` and ``video_pool_num_heads``; ``video_pool_temporal``
+            (absent = False) adds the frame-to-frame input (CAP-T).
 
     Raises:
         ValueError: If ``video_pool`` names an unknown pool, or the pooled width does not match
@@ -48,10 +49,14 @@ def build_video_pool(config: Any) -> nn.Module:
     if kind not in VIDEO_POOLS:
         raise ValueError(f"unknown video_pool {kind!r}; expected one of {VIDEO_POOLS}")
     hidden = int(config.vision_config.hidden_size)
+    temporal = getattr(config, "video_pool_temporal", False)
+    if temporal is None:
+        temporal = False
     pool = CornerAttentionPool(
         dim=hidden,
         num_heads=int(config.video_pool_num_heads),
         window=int(config.video_merge_kernel_size),
+        temporal=temporal,
     )
     out_dim = pool.num_corners * hidden
     if out_dim != int(config.projector_input_dim):
@@ -60,6 +65,16 @@ def build_video_pool(config: Any) -> nn.Module:
             "the pool must feed the existing projector"
         )
     return pool
+
+
+def check_video_pool_flags(config: Any) -> None:
+    """Refuse pool options set without a pool: they would be silently ignored.
+
+    Raises:
+        ValueError: If ``video_pool_temporal`` is set while ``video_pool`` is ``None``.
+    """
+    if getattr(config, "video_pool_temporal", False) and getattr(config, "video_pool", None) is None:
+        raise ValueError("video_pool_temporal is set but video_pool is None; the temporal input needs a pool")
 
 
 def video_spatial_merge_size(config: Any, spatial_merge_size: int) -> int:
@@ -75,6 +90,7 @@ def encode_video_frames(
     frame_hws: torch.Tensor,
     video_pool: Optional[nn.Module],
     recompute_blocks: Optional[int] = None,
+    frames_per_video: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Encode packed video frames into projector-ready rows ``[tokens, projector_input_dim]``.
 
@@ -92,6 +108,8 @@ def encode_video_frames(
         video_pool: The pooling module, or ``None`` for the stock merge.
         recompute_blocks: Encoder blocks (counted from the input) recomputed in backward on the
             pooled training path. ``None`` recomputes all of them, ``0`` none.
+        frames_per_video: Frames of each video in order (``video_grid_thw[:, 0]``); the video
+            boundaries a temporal pool (CAP-T) needs. Ignored by the stock path and plain pools.
     """
     if video_pool is None:
         features = vision_tower(pixel_values_videos, frame_hws)
@@ -111,7 +129,7 @@ def encode_video_frames(
             raise ValueError(f"recompute_blocks must be an int in [0, {n_blocks}], got {recompute_blocks!r}")
         n_recompute = recompute_blocks
     hidden_states = _encode(vision_tower.encoder, hidden_states, frame_hws, recompute_blocks=n_recompute)
-    return video_pool(hidden_states, frame_hws)
+    return video_pool(hidden_states, frame_hws, frames_per_video=frames_per_video)
 
 
 def _encode(

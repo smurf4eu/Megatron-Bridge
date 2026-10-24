@@ -22,7 +22,12 @@ from megatron.core.transformer.module import MegatronModule
 from torch import Tensor
 
 from megatron.bridge.models.euro_vl.moonvit.modeling_moonvit import MoonVitPretrainedModel
-from megatron.bridge.models.euro_vl.video_pool import build_video_pool, encode_video_frames, video_spatial_merge_size
+from megatron.bridge.models.euro_vl.video_pool import (
+    build_video_pool,
+    check_video_pool_flags,
+    encode_video_frames,
+    video_spatial_merge_size,
+)
 from megatron.bridge.models.gpt_provider import GPTModelProvider
 from megatron.bridge.utils.common_utils import (
     hook_hf_module_setattr_for_tp_grad_sync,
@@ -96,6 +101,7 @@ class EuroVLModel(MegatronModule):
 
             # Opt-in video pooling. Only built when enabled, so a model without it has exactly
             # the parameter set (and checkpoint layout) it always had.
+            check_video_pool_flags(config)
             video_pool = getattr(config, "video_pool", None)
             if video_pool is not None:
                 self.video_pool = build_video_pool(config)
@@ -289,6 +295,7 @@ class EuroVLModel(MegatronModule):
                     frame_hws,
                     getattr(self, "video_pool", None),
                     recompute_blocks=getattr(self.config, "video_pool_recompute_blocks", None),
+                    frames_per_video=video_grid_thw[:, 0],
                 )
                 projected_videos = self.multi_modal_projector(all_video_features).to(inputs_embeds.dtype)
 

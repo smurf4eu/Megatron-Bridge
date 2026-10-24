@@ -414,6 +414,28 @@ picked by `EUROVL_VIDEO_POOL_PIXELS`:
 - Pooled exports written before these fields keep the `tokens` budget and fall back to the 40,000
   floor. Pass `min_pixels=142_884` for the first CAP arm's checkpoints.
 
+**Temporal input, CAP-T (added 2026-10-24, opt-in, untested in training).** EuroVL largely ignores
+frame order. At it18615 it gives the same answer to a TempCompass clip and its reversal 83% of the
+time, and both are right in 19 of 294 pairs (Qwen3-VL-2B: 64).
+
+The pooled path only told the model about order through the `<t seconds>` text. `EUROVL_VIDEO_POOL_TEMPORAL=1`
+(`video_pool_temporal`) gives the pool each patch's change since the same patch in its video's
+previous frame:
+- `Δ_t = x_t − x_{t−1}` on the raw MoonViT features;
+- zero on a video's first frame;
+- windowed like `x` and added to the keys and values through `kt_proj` / `vt_proj` (1152×1152, no
+  bias, 2.65M parameters).
+
+Properties:
+- **Starts as the base pool.** Both projections start at zero, so CAP-T is exactly its base at
+  step 0. A CAP or CAP-eq checkpoint loads into it with the new weights left at zero
+  (`log_unexpected` on Megatron, `_init_weights` on HF).
+- **Cost:** no extra tokens or MoonViT work, just two small matmuls per window.
+- **Video boundaries:** the frames of one video share one grid, so patches line up. The pool gets
+  the boundaries from `video_grid_thw[:, 0]` (`frames_per_video`, passed by the Megatron model, the
+  HF model and the vLLM plugin), and refuses mismatched grids inside a video.
+- **Pixel policy:** works with either `EUROVL_VIDEO_POOL_PIXELS` policy.
+
 **MoonViT recompute (measured 2026-10-24).** The pooled path feeds MoonViT 2.25x the patches per
 video token. Training therefore recomputes MoonViT blocks in backward: `model.video_pool_recompute_blocks`,
 default all 27; training only. 1-node profile at GBS 48, 40 iterations, same data per setting:

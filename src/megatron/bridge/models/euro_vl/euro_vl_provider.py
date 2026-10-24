@@ -254,6 +254,9 @@ class EuroVLModelProvider(GPTModelProvider):
     # (None = the processor default, 40,000). Set by the recipe together with the processor.
     video_budget_merge_kernel_size: Optional[int] = None
     video_min_pixels: Optional[int] = None
+    # CAP-T: feed each patch's change since the previous frame into the pool's keys and values
+    # (zero-init, so it starts as the plain pool). Requires video_pool.
+    video_pool_temporal: bool = False
 
     # Explicit padded vocabulary size, honoured by _resolve_padded_vocab_size when
     # `should_pad_vocab` is set. Pinning one value keeps a checkpoint's embedding shape identical

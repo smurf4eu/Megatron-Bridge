@@ -66,6 +66,12 @@ class EuroVLConfig(PretrainedConfig):
         video_merge_kernel_size: Pooling window side on the video path (3), used by the
             processor to size per-frame placeholders when ``video_pool`` is set.
         video_pool_num_heads: Attention heads of the video pool.
+        video_budget_merge_kernel_size: Window side the video PIXEL budget is computed with
+            (``0.85 * seq_length * (patch * window)**2``). ``None`` uses
+            ``video_merge_kernel_size``; 2 gives a pooled model the stock path's pixels per clip
+            (the equal-pixel CornerAttentionPool arm).
+        video_min_pixels: Per-frame pixel floor the video processor trained with; ``None`` keeps the
+            processor default (40,000).
     """
 
     model_type = "euro_vl"
@@ -86,6 +92,8 @@ class EuroVLConfig(PretrainedConfig):
         video_pool: str | None = None,
         video_merge_kernel_size: int = 3,
         video_pool_num_heads: int = 16,
+        video_budget_merge_kernel_size: int | None = None,
+        video_min_pixels: int | None = None,
         **kwargs,
     ):
         # Vision sub-config (dict -> object, or default MoonViT-SO-400M).
@@ -123,5 +131,7 @@ class EuroVLConfig(PretrainedConfig):
         self.video_pool = video_pool
         self.video_merge_kernel_size = video_merge_kernel_size
         self.video_pool_num_heads = video_pool_num_heads
+        self.video_budget_merge_kernel_size = video_budget_merge_kernel_size
+        self.video_min_pixels = video_min_pixels
 
         super().__init__(tie_word_embeddings=tie_word_embeddings, **kwargs)

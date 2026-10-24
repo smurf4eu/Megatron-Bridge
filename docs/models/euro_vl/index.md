@@ -40,7 +40,12 @@ grouping in the encoder.
 frames skip the 2x2 merge: each 3x3 window of raw patches is pooled by Molmo2-style attention
 into four corner vectors glued to the same 4608 width, so the trained projector is reused and a
 frame costs 9 patches per token instead of 4. Images are unaffected. The processor must be built
-with `video_merge_kernel_size=3` to match (the recipe switch `EUROVL_VIDEO_POOL` sets both). See
+with `video_merge_kernel_size=3` to match (the recipe switch `EUROVL_VIDEO_POOL` sets both).
+`EUROVL_VIDEO_POOL_PIXELS` picks how the pool spends the clip:
+- `tokens` (default): the control's token count, ~2.25x its pixels.
+- `control`: the control's exact frames and pixels in ~2.25x fewer tokens (the equal-pixel arm).
+
+The chosen policy is written to the exported config.json so evaluation rebuilds it. See
 [architecture-trace.md](architecture-trace.md#video-tokens-cornerattentionpool-added-2026-10-21-opt-in-untested-in-training).
 
 ### Language backbones

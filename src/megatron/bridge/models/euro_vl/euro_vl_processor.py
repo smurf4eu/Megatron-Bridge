@@ -78,6 +78,31 @@ def _video_merge_from_config(path: str) -> Optional[int]:
     return int(merge)
 
 
+def _video_budget_from_config(path: str) -> tuple[Optional[int], Optional[int]]:
+    """``(video_budget_merge_kernel_size, video_min_pixels)`` from a pooled checkpoint's config.json.
+
+    Both are ``None`` for a stock checkpoint, a scaffold without config.json, or a pooled export
+    written before the fields existed (which then keep today's defaults). Invalid values raise.
+    """
+    config_path = os.path.join(path, "config.json")
+    try:
+        with open(config_path) as f:
+            config = json.load(f)
+    except FileNotFoundError:
+        return None, None
+    except ValueError as exc:
+        raise ValueError(f"{config_path} is not valid JSON: {exc}") from exc
+    if not isinstance(config, dict) or config.get("video_pool") is None:
+        return None, None
+    budget = config.get("video_budget_merge_kernel_size")
+    min_pixels = config.get("video_min_pixels")
+    if budget is not None:
+        _check_video_merge(budget, f"{config_path} video_budget_merge_kernel_size")
+    if min_pixels is not None:
+        _check_video_merge(min_pixels, f"{config_path} video_min_pixels")
+    return budget, min_pixels
+
+
 def _check_video_merge(value, what: str) -> None:
     """Reject anything but a positive int (bools and floats included) as a video merge window."""
     if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -132,11 +157,12 @@ class EuroVLProcessor(ProcessorMixin):
         fps: float = 1.0,
         min_frames: int = 2,
         max_frames: int = 64,
-        min_pixels: int = 40_000,
+        min_pixels: Optional[int] = None,
         max_pixels: int = 802_816,
         seq_length: Optional[int] = None,
         budget_fraction: float = 0.85,
         video_merge_kernel_size: Optional[int] = None,
+        video_budget_merge_kernel_size: Optional[int] = None,
     ) -> "EuroVLProcessor":
         """Build the processor from a single EuroVL checkpoint directory.
 
@@ -152,7 +178,8 @@ class EuroVLProcessor(ProcessorMixin):
                 (distinct from ``fps`` below, which drives frame SAMPLING).
             fps: Target frames sampled per second of clip duration (frame-count policy).
             min_frames / max_frames: Bounds on the fps-derived frame count.
-            min_pixels / max_pixels: Bounds on a single resized frame's pixel count.
+            min_pixels / max_pixels: Bounds on a single resized frame's pixel count. ``min_pixels=None``
+                reads a pooled checkpoint's ``video_min_pixels`` from config.json, else 40,000.
             seq_length: If given, sets the video token budget to
                 ``budget_fraction * seq_length * factor**2`` (``factor`` = patch*merge = 28),
                 matching the model's actual context length. If ``None``, keeps
@@ -164,6 +191,10 @@ class EuroVLProcessor(ProcessorMixin):
                 image merge (2). The value must match the model's video path, since it sets the
                 per-frame placeholder count, the pixel budget per token and the frame-size snap
                 (``patch_size * merge``). Images are never affected.
+            video_budget_merge_kernel_size: Window the pixel budget is computed with, when it should
+                differ from the token window. ``None`` reads a pooled checkpoint's config.json
+                (``video_budget_merge_kernel_size``), else uses ``video_merge_kernel_size``. 2 on a
+                pooled model spends the stock path's pixels per clip in ~2.25x fewer tokens.
         """
         from transformers import AutoTokenizer
 
@@ -185,19 +216,39 @@ class EuroVLProcessor(ProcessorMixin):
         if video_merge_kernel_size is not None:
             _check_video_merge(video_merge_kernel_size, "video_merge_kernel_size")
             video_processor.merge_kernel_size = [video_merge_kernel_size, video_merge_kernel_size]
+        config_budget, config_min_pixels = _video_budget_from_config(path)
+        if video_budget_merge_kernel_size is None:
+            video_budget_merge_kernel_size = config_budget
+        if video_budget_merge_kernel_size is not None:
+            _check_video_merge(video_budget_merge_kernel_size, "video_budget_merge_kernel_size")
+            if video_merge_kernel_size is None:
+                # A budget window on the stock path is meaningless at best: window 3 with the 2x2
+                # merge would plan 2.25x the tokens the budget assumes and overflow the sequence.
+                raise ValueError(
+                    "video_budget_merge_kernel_size is only valid for a pooled checkpoint "
+                    "(video_merge_kernel_size set, or video_pool in config.json)"
+                )
+        if min_pixels is None:
+            min_pixels = config_min_pixels if config_min_pixels is not None else 40_000
+        _check_video_merge(min_pixels, "min_pixels")
         video_processor.fps = fps
         video_processor.min_frames = min_frames
         video_processor.max_frames = max_frames
         video_processor.min_pixels = min_pixels
         video_processor.max_pixels = max_pixels
         if seq_length is not None:
-            video_processor.total_pixels = int(budget_fraction * seq_length * video_processor._merge_factor**2)
+            budget_factor = (
+                video_processor.patch_size * video_budget_merge_kernel_size
+                if video_budget_merge_kernel_size is not None
+                else video_processor._merge_factor
+            )
+            video_processor.total_pixels = int(budget_fraction * seq_length * budget_factor**2)
             logger.info(
-                "Video token budget: total_pixels=%d (budget_fraction=%.2f * seq_length=%d * merge_factor^2=%d)",
+                "Video token budget: total_pixels=%d (budget_fraction=%.2f * seq_length=%d * budget_factor^2=%d)",
                 video_processor.total_pixels,
                 budget_fraction,
                 seq_length,
-                video_processor._merge_factor**2,
+                budget_factor**2,
             )
         logger.info(
             "Video smart-resize policy: fps=%.2f frames=[%d,%d] pixels=[%d,%d] total_pixels=%d merge=%s",

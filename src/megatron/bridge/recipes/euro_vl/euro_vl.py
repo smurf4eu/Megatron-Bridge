@@ -763,13 +763,34 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # smoke's loader dry run it trimmed 3x the message-tree QA branches and lost 42% of the
     # supervised video tokens. Images keep their 2x2 path untouched.
     video_pool = os.environ.get("EUROVL_VIDEO_POOL") or None
+    # EUROVL_VIDEO_POOL_PIXELS picks how a pooled run spends its video budget:
+    #   "tokens" (default): the control's video TOKEN count, i.e. ~2.25x its pixels per clip, with a
+    #       378x378 frame floor -- the first CornerAttentionPool arm.
+    #   "control": the control's exact frames and pixels (budget computed with the 2x2 window, 200x200
+    #       floor, 64 frames), so each clip costs ~2.25x fewer tokens -- the equal-pixel arm (CAP-eq).
+    video_pool_pixels = os.environ.get("EUROVL_VIDEO_POOL_PIXELS") or None
+    if video_pool_pixels is not None and video_pool is None:
+        raise ValueError("EUROVL_VIDEO_POOL_PIXELS is only valid with EUROVL_VIDEO_POOL set")
     if video_pool is not None:
         from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
 
         # Fail at config time, not after the Slurm allocation when the model is built.
         if video_pool not in VIDEO_POOLS:
             raise ValueError(f"EUROVL_VIDEO_POOL={video_pool!r}; expected one of {VIDEO_POOLS} or unset")
+        video_pool_pixels = video_pool_pixels or "tokens"
+        video_policies = {
+            "tokens": {"video_budget_merge_kernel_size": cfg.model.video_merge_kernel_size, "min_pixels": 142_884},
+            "control": {"video_budget_merge_kernel_size": 2, "min_pixels": 40_000},
+        }
+        if video_pool_pixels not in video_policies:
+            raise ValueError(
+                f"EUROVL_VIDEO_POOL_PIXELS={video_pool_pixels!r}; expected one of {sorted(video_policies)} or unset"
+            )
+        policy = video_policies[video_pool_pixels]
         cfg.model.video_pool = video_pool
+        # Recorded on the model so the exported config.json reproduces the frame policy at eval time.
+        cfg.model.video_budget_merge_kernel_size = policy["video_budget_merge_kernel_size"]
+        cfg.model.video_min_pixels = policy["min_pixels"]
         # The pool's tensors exist in no earlier checkpoint. MCore's default strictness
         # (assume_ok_unexpected) raises on a tensor the model requests that the checkpoint lacks;
         # log_unexpected logs it and leaves the pool at its designed init instead.
@@ -778,7 +799,8 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
             QWEN3_EUROVL_HF,
             seq_length=seq_length,
             video_merge_kernel_size=cfg.model.video_merge_kernel_size,
-            min_pixels=142_884,
+            video_budget_merge_kernel_size=policy["video_budget_merge_kernel_size"],
+            min_pixels=policy["min_pixels"],
             max_frames=64,
         )
     cfg.dataset.task_encoder = EuroVLTaskEncoder(

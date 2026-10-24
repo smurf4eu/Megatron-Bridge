@@ -393,6 +393,27 @@ not loaded, so an HF pool is never randomly initialised (it was, before the adve
 caught it), and `megatron_to_hf_config` writes the three pool fields so an exported pooled
 checkpoint is not silently read as a 2x2 model.
 
+**Pixel budget: tokens vs control pixels (added 2026-10-24).** A pooled run has two video policies,
+picked by `EUROVL_VIDEO_POOL_PIXELS`:
+
+| Policy | Video pixel budget (8K) | Frame floor | Tokens per frame (64 frames) |
+|---|---|---|---|
+| `tokens` (default, the first CAP arm) | `0.85·seq·42²` = 12.28M px, ~2.25x the control's pixels | 142,884 px (378²) | ~109 |
+| `control` (CAP-eq) | `0.85·seq·28²` = 5.46M px, the control's pixels | 40,000 px | ~49 |
+
+- The pooled token count and the 42-px snap stay at the 3x3 window in both. Only the budget's
+  window and the floor change.
+- With `control`, CAP-eq sees the control's frames (within one 42-px snap) in ~2.25x fewer video
+  tokens.
+- The recipe records the policy on the model (`video_budget_merge_kernel_size`, `video_min_pixels`).
+  The export writes both to config.json, and `EuroVLProcessor.from_pretrained(path,
+  seq_length=8192)` reads them back, so an exported checkpoint rebuilds its own training policy.
+  Eval code must not pass its own `min_pixels` for such a checkpoint: a hardcoded 378² floor turns
+  CAP-eq's 64 frames of ~294² into ~38 larger ones.
+- Explicit `from_pretrained` kwargs win over config.json.
+- Pooled exports written before these fields keep the `tokens` budget and fall back to the 40,000
+  floor. Pass `min_pixels=142_884` for the first CAP arm's checkpoints.
+
 **MoonViT recompute (measured 2026-10-24).** The pooled path feeds MoonViT 2.25x the patches per
 video token. Training therefore recomputes MoonViT blocks in backward: `model.video_pool_recompute_blocks`,
 default all 27; training only. 1-node profile at GBS 48, 40 iterations, same data per setting:

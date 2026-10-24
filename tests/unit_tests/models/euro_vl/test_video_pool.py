@@ -454,3 +454,193 @@ class TestProcessorVideoMerge:
         assert loaded.video_merge_kernel_size == 3
         assert loaded.video_pool_num_heads == 2
         assert _video_merge_from_config(str(tmp_path)) == 3
+
+
+def _video_processor_from(tmp_path, config: dict | None, monkeypatch, **kwargs):
+    """Run EuroVLProcessor.from_pretrained on a config.json only; return the video processor it built.
+
+    The image processor, tokenizer and processor constructor are stubbed: only the video budget
+    logic in from_pretrained is under test.
+    """
+    from megatron.bridge.models.euro_vl import euro_vl_processor
+    from megatron.bridge.models.euro_vl.moonvit import image_processing_moonvit, video_processing_moonvit
+
+    if config is not None:
+        (tmp_path / "config.json").write_text(json.dumps(config))
+    built = {}
+
+    def fake_video_from_pretrained(path):
+        vp = video_processing_moonvit.MoonViTVideoProcessor(
+            patch_size=14, in_token_limit=4096, merge_kernel_size=[2, 2], pad_input=True
+        )
+        built["vp"] = vp
+        return vp
+
+    monkeypatch.setattr(
+        video_processing_moonvit.MoonViTVideoProcessor, "from_pretrained", staticmethod(fake_video_from_pretrained)
+    )
+    monkeypatch.setattr(
+        image_processing_moonvit.MoonViTImageProcessor, "from_pretrained", staticmethod(lambda path: object())
+    )
+    import transformers
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", staticmethod(lambda path: SimpleNamespace()))
+    monkeypatch.setattr(euro_vl_processor.EuroVLProcessor, "__init__", lambda self, **kw: None)
+    euro_vl_processor.EuroVLProcessor.from_pretrained(str(tmp_path), seq_length=8192, **kwargs)
+    return built["vp"]
+
+
+@pytest.mark.unit
+class TestVideoPixelBudget:
+    """The equal-pixel arm (CAP-eq) and its config.json round trip (video_budget_merge_kernel_size,
+    video_min_pixels)."""
+
+    POOL = {"video_pool": "corner_attention", "video_merge_kernel_size": 3}
+
+    def test_stock_checkpoint_unchanged(self, tmp_path, monkeypatch):
+        vp = _video_processor_from(tmp_path, None, monkeypatch)
+        assert vp.merge_kernel_size == [2, 2]
+        assert vp.total_pixels == int(0.85 * 8192 * 28**2)
+        assert vp.min_pixels == 40_000
+
+    def test_pooled_export_without_the_new_fields_keeps_the_token_budget(self, tmp_path, monkeypatch):
+        vp = _video_processor_from(tmp_path, dict(self.POOL), monkeypatch)
+        assert vp.merge_kernel_size == [3, 3]
+        assert vp.total_pixels == int(0.85 * 8192 * 42**2)
+        assert vp.min_pixels == 40_000
+
+    def test_equal_pixel_config_spends_the_control_budget_in_3x3_tokens(self, tmp_path, monkeypatch):
+        cfg = dict(self.POOL, video_budget_merge_kernel_size=2, video_min_pixels=40_000)
+        vp = _video_processor_from(tmp_path, cfg, monkeypatch)
+        assert vp.merge_kernel_size == [3, 3]  # tokens and snap stay at the pool window
+        assert vp.total_pixels == int(0.85 * 8192 * 28**2)  # the control's pixels per clip
+        assert vp.min_pixels == 40_000
+
+    def test_token_policy_config_carries_its_frame_floor(self, tmp_path, monkeypatch):
+        cfg = dict(self.POOL, video_budget_merge_kernel_size=3, video_min_pixels=142_884)
+        vp = _video_processor_from(tmp_path, cfg, monkeypatch)
+        assert vp.total_pixels == int(0.85 * 8192 * 42**2)
+        assert vp.min_pixels == 142_884
+
+    def test_explicit_kwargs_override_the_config(self, tmp_path, monkeypatch):
+        cfg = dict(self.POOL, video_budget_merge_kernel_size=2, video_min_pixels=40_000)
+        vp = _video_processor_from(tmp_path, cfg, monkeypatch, video_budget_merge_kernel_size=3, min_pixels=142_884)
+        assert vp.total_pixels == int(0.85 * 8192 * 42**2)
+        assert vp.min_pixels == 142_884
+
+    def test_fields_ignored_without_a_pool(self, tmp_path, monkeypatch):
+        vp = _video_processor_from(
+            tmp_path, {"video_budget_merge_kernel_size": 3, "video_min_pixels": 142_884}, monkeypatch
+        )
+        assert vp.total_pixels == int(0.85 * 8192 * 28**2)
+        assert vp.min_pixels == 40_000
+
+    @pytest.mark.parametrize("field", ["video_budget_merge_kernel_size", "video_min_pixels"])
+    @pytest.mark.parametrize("bad", [0, -1, True, 2.5, "2"])
+    def test_bad_values_raise(self, tmp_path, monkeypatch, field, bad):
+        with pytest.raises(ValueError, match="positive int"):
+            _video_processor_from(tmp_path, dict(self.POOL, **{field: bad}), monkeypatch)
+
+    def test_equal_pixel_frames_match_the_control(self):
+        """Same clip, same frame count: CAP-eq frames are within one 42-px snap of the control's,
+        while spending ~2.25x fewer tokens."""
+        from megatron.bridge.models.euro_vl.moonvit.video_processing_moonvit import (
+            MoonViTVideoProcessor,
+            _smart_resize,
+        )
+
+        def plan(merge, budget_factor):
+            vp = MoonViTVideoProcessor(
+                patch_size=14, in_token_limit=4096, merge_kernel_size=[merge, merge], pad_input=True
+            )
+            vp.min_pixels, vp.max_frames, vp.fps = 40_000, 64, 1.0
+            vp.total_pixels = int(0.85 * 8192 * budget_factor**2)
+            n = vp.plan_num_frames(120.0, 3600, native_hw=(720, 1280))
+            h, w = _smart_resize(
+                720, 1280, factor=vp._merge_factor, min_pixels=vp.min_pixels, max_pixels=vp.per_frame_cap_pixels(n)
+            )
+            return n, h, w, n * (h // vp._merge_factor) * (w // vp._merge_factor)
+
+        n_c, h_c, w_c, tok_c = plan(2, 28)
+        n_e, h_e, w_e, tok_e = plan(3, 28)
+        assert n_e == n_c == 64
+        assert abs(h_e - h_c) <= 42 and abs(w_e - w_c) <= 42
+        assert 0.35 < tok_e / tok_c < 0.55
+
+    def test_bridge_round_trips_the_policy_fields(self):
+        cfg = _euro_vl_config("corner_attention")
+        cfg.video_budget_merge_kernel_size, cfg.video_min_pixels = 2, 40_000
+        provider = EuroVLBridge().provider_bridge(SimpleNamespace(config=cfg))
+        assert (provider.video_budget_merge_kernel_size, provider.video_min_pixels) == (2, 40_000)
+        exported = EuroVLBridge.megatron_to_hf_config(provider)
+        assert (exported["video_budget_merge_kernel_size"], exported["video_min_pixels"]) == (2, 40_000)
+        old = _euro_vl_config("corner_attention")
+        for name in ("video_budget_merge_kernel_size", "video_min_pixels"):
+            delattr(old, name)
+        provider = EuroVLBridge().provider_bridge(SimpleNamespace(config=old))
+        assert provider.video_budget_merge_kernel_size is None and provider.video_min_pixels is None
+
+
+@pytest.mark.unit
+class TestRecipeVideoPolicy:
+    """EUROVL_VIDEO_POOL_PIXELS on the SFT recipe (cluster only: builds the real processor)."""
+
+    @pytest.fixture
+    def recipes(self):
+        import os
+
+        from megatron.bridge.recipes.euro_vl import euro_vl as recipes
+
+        needed = (recipes.QWEN3_EUROVL_HF, f"{recipes.EUROVL_RUNS}/qwen3_pa_pyav_vect/iter_0003720/")
+        if not all(os.path.isdir(p) for p in needed):
+            pytest.skip("needs the Qwen3EuroVL processor and PA checkpoint (cluster only)")
+        return recipes
+
+    def _video_processor(self, cfg):
+        return cfg.dataset.task_encoder.processor.video_processor
+
+    def test_default_pooled_arm_is_the_token_policy(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.delenv("EUROVL_VIDEO_POOL_PIXELS", raising=False)
+        cfg = recipes.qwen3_euro_vl_2b_sft_config()
+        vp = self._video_processor(cfg)
+        assert (cfg.model.video_budget_merge_kernel_size, cfg.model.video_min_pixels) == (3, 142_884)
+        assert vp.total_pixels == int(0.85 * cfg.model.seq_length * 42**2) and vp.min_pixels == 142_884
+
+    def test_control_pixels_arm(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_PIXELS", "control")
+        cfg = recipes.qwen3_euro_vl_2b_sft_config()
+        vp = self._video_processor(cfg)
+        assert (cfg.model.video_budget_merge_kernel_size, cfg.model.video_min_pixels) == (2, 40_000)
+        assert vp.merge_kernel_size == [3, 3]
+        assert vp.total_pixels == int(0.85 * cfg.model.seq_length * 28**2) and vp.min_pixels == 40_000
+        assert vp.max_frames == 64
+
+    def test_pixels_switch_needs_a_pool(self, recipes, monkeypatch):
+        monkeypatch.delenv("EUROVL_VIDEO_POOL", raising=False)
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_PIXELS", "control")
+        with pytest.raises(ValueError, match="only valid with EUROVL_VIDEO_POOL"):
+            recipes.qwen3_euro_vl_2b_sft_config()
+
+    def test_unknown_pixels_value_raises(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_PIXELS", "equal")
+        with pytest.raises(ValueError, match="EUROVL_VIDEO_POOL_PIXELS"):
+            recipes.qwen3_euro_vl_2b_sft_config()
+
+    def test_control_arm_unchanged(self, recipes, monkeypatch):
+        monkeypatch.delenv("EUROVL_VIDEO_POOL", raising=False)
+        monkeypatch.delenv("EUROVL_VIDEO_POOL_PIXELS", raising=False)
+        cfg = recipes.qwen3_euro_vl_2b_sft_config()
+        vp = self._video_processor(cfg)
+        assert cfg.model.video_pool is None and cfg.model.video_budget_merge_kernel_size is None
+        assert vp.merge_kernel_size == [2, 2]
+        assert vp.total_pixels == int(0.85 * cfg.model.seq_length * 28**2) and vp.min_pixels == 40_000
+
+
+@pytest.mark.unit
+def test_budget_window_refused_on_a_stock_checkpoint(tmp_path, monkeypatch):
+    """Window 3 on the 2x2 path would plan 2.25x the tokens the budget assumes."""
+    with pytest.raises(ValueError, match="only valid for a pooled checkpoint"):
+        _video_processor_from(tmp_path, None, monkeypatch, video_budget_merge_kernel_size=3)

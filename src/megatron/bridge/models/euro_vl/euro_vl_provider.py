@@ -248,6 +248,12 @@ class EuroVLModelProvider(GPTModelProvider):
     # None = all 27 (fits 8K packs with ~20 GB headroom per GH200); fewer is faster but uses more
     # GPU memory. Training-only; inference never recomputes.
     video_pool_recompute_blocks: Optional[int] = None
+    # The video frame policy the run trained with, written to the exported config.json so the
+    # processor reproduces it at eval time: the window the pixel budget is computed with (None =
+    # video_merge_kernel_size; 2 = the stock path's pixels per clip) and the per-frame pixel floor
+    # (None = the processor default, 40,000). Set by the recipe together with the processor.
+    video_budget_merge_kernel_size: Optional[int] = None
+    video_min_pixels: Optional[int] = None
 
     # Explicit padded vocabulary size, honoured by _resolve_padded_vocab_size when
     # `should_pad_vocab` is set. Pinning one value keeps a checkpoint's embedding shape identical

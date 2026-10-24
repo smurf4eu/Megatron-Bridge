@@ -393,6 +393,21 @@ not loaded, so an HF pool is never randomly initialised (it was, before the adve
 caught it), and `megatron_to_hf_config` writes the three pool fields so an exported pooled
 checkpoint is not silently read as a 2x2 model.
 
+**MoonViT recompute (measured 2026-10-24).** The pooled path feeds MoonViT 2.25x the patches per
+video token. Training therefore recomputes MoonViT blocks in backward: `model.video_pool_recompute_blocks`,
+default all 27; training only. 1-node profile at GBS 48, 40 iterations, same data per setting:
+
+| Recompute | s/iter | Peak GPU memory |
+|---|---|---|
+| all 27 (default) | 16.9 | 71 GB |
+| 13 | 15.9 (-6%) | 83 GB |
+| 0 | — | out of memory (95 GB) |
+
+Each block not recomputed saves ~0.07 s/iter and costs ~0.9 GB. Peak memory is set by the heaviest
+pack and grows with run length, so the 12 GB margin at 13 blocks is thin for a 1000-iteration run;
+the default stays at all blocks. Recompute is a small share of CAP's extra cost over the control:
+most of it is the extra patches themselves.
+
 **Host memory (found 2026-10-22).** The first 4-node pooled run died with a CUDA OOM at
 ~iteration 75 that was really a host-memory problem. Encoded samples wait in each loader worker's
 packing buffer (256 samples, 4 workers per rank), and the processor returns pixels as float32: a

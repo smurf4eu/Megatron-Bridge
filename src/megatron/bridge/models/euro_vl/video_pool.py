@@ -74,6 +74,7 @@ def encode_video_frames(
     pixel_values_videos: torch.Tensor,
     frame_hws: torch.Tensor,
     video_pool: Optional[nn.Module],
+    recompute_blocks: Optional[int] = None,
 ) -> torch.Tensor:
     """Encode packed video frames into projector-ready rows ``[tokens, projector_input_dim]``.
 
@@ -89,18 +90,32 @@ def encode_video_frames(
         pixel_values_videos: Packed frame patches, frame-major.
         frame_hws: Per-frame patch grid ``[F, 2]``.
         video_pool: The pooling module, or ``None`` for the stock merge.
+        recompute_blocks: Encoder blocks (counted from the input) recomputed in backward on the
+            pooled training path. ``None`` recomputes all of them, ``0`` none.
     """
     if video_pool is None:
         features = vision_tower(pixel_values_videos, frame_hws)
         return torch.cat(features, dim=0).flatten(1)
     hidden_states = vision_tower.patch_embed(pixel_values_videos, frame_hws)
-    recompute = torch.is_grad_enabled() and vision_tower.training
-    hidden_states = _encode(vision_tower.encoder, hidden_states, frame_hws, recompute_blocks=recompute)
+    n_blocks = len(vision_tower.encoder.blocks)
+    if not (torch.is_grad_enabled() and vision_tower.training):
+        n_recompute = 0
+    elif recompute_blocks is None:
+        n_recompute = n_blocks
+    else:
+        if (
+            not isinstance(recompute_blocks, int)
+            or isinstance(recompute_blocks, bool)
+            or not 0 <= recompute_blocks <= n_blocks
+        ):
+            raise ValueError(f"recompute_blocks must be an int in [0, {n_blocks}], got {recompute_blocks!r}")
+        n_recompute = recompute_blocks
+    hidden_states = _encode(vision_tower.encoder, hidden_states, frame_hws, recompute_blocks=n_recompute)
     return video_pool(hidden_states, frame_hws)
 
 
 def _encode(
-    encoder: nn.Module, hidden_states: torch.Tensor, grid_hws: torch.Tensor, *, recompute_blocks: bool
+    encoder: nn.Module, hidden_states: torch.Tensor, grid_hws: torch.Tensor, *, recompute_blocks: int
 ) -> torch.Tensor:
     """MoonViT's encoder, optionally recomputing each block in the backward pass.
 
@@ -111,19 +126,23 @@ def _encode(
     Numerically identical; costs one extra encoder forward.
 
     Without recompute this is ``encoder(hidden_states, grid_hws)``. With it, the loop below is the
-    same as ``MoonVitEncoder.forward`` (vendored, deliberately not edited) with each block wrapped
-    in ``torch.utils.checkpoint``; ``test_video_pool.py`` asserts the two agree, so a change to the
-    vendored loop fails a test instead of drifting silently.
+    same as ``MoonVitEncoder.forward`` (vendored, deliberately not edited) with the first
+    ``recompute_blocks`` blocks wrapped in ``torch.utils.checkpoint``; ``test_video_pool.py`` asserts
+    the two agree, so a change to the vendored loop fails a test instead of drifting silently.
+    Recomputing fewer blocks trades GPU memory for speed (``video_pool_recompute_blocks``).
     """
-    if not recompute_blocks:
+    if recompute_blocks == 0:
         return encoder(hidden_states, grid_hws)
     rope_freqs_cis = encoder.rope_2d.get_freqs_cis(grid_hws=grid_hws)
     lengths = torch.cat(
         (torch.zeros(1, device=hidden_states.device, dtype=grid_hws.dtype), grid_hws[:, 0] * grid_hws[:, 1])
     )
     cu_seqlens = lengths.cumsum(dim=0, dtype=torch.int32)
-    for block in encoder.blocks:
-        hidden_states = torch.utils.checkpoint.checkpoint(
-            block, hidden_states, cu_seqlens, rope_freqs_cis=rope_freqs_cis, use_reentrant=False
-        )
+    for i, block in enumerate(encoder.blocks):
+        if i < recompute_blocks:
+            hidden_states = torch.utils.checkpoint.checkpoint(
+                block, hidden_states, cu_seqlens, rope_freqs_cis=rope_freqs_cis, use_reentrant=False
+            )
+        else:
+            hidden_states = block(hidden_states, cu_seqlens, rope_freqs_cis=rope_freqs_cis)
     return encoder.final_layernorm(hidden_states)

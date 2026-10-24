@@ -284,7 +284,11 @@ class EuroVLModel(MegatronModule):
                 # expand to per-frame (h, w): t rows of (h, w) per video, in temporal order.
                 frame_hws = torch.repeat_interleave(video_grid_thw[:, 1:], video_grid_thw[:, 0], dim=0)
                 all_video_features = encode_video_frames(
-                    self.vision_tower, pixel_values_videos, frame_hws, getattr(self, "video_pool", None)
+                    self.vision_tower,
+                    pixel_values_videos,
+                    frame_hws,
+                    getattr(self, "video_pool", None),
+                    recompute_blocks=getattr(self.config, "video_pool_recompute_blocks", None),
                 )
                 projected_videos = self.multi_modal_projector(all_video_features).to(inputs_embeds.dtype)
 

@@ -244,6 +244,10 @@ class EuroVLModelProvider(GPTModelProvider):
     video_pool: Optional[str] = None
     video_merge_kernel_size: int = 3
     video_pool_num_heads: int = 16
+    # MoonViT blocks recomputed in backward on the pooled training path (from the input side).
+    # None = all 27 (fits 8K packs with ~20 GB headroom per GH200); fewer is faster but uses more
+    # GPU memory. Training-only; inference never recomputes.
+    video_pool_recompute_blocks: Optional[int] = None
 
     # Explicit padded vocabulary size, honoured by _resolve_padded_vocab_size when
     # `should_pad_vocab` is set. Pinning one value keeps a checkpoint's embedding shape identical

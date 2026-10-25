@@ -26,9 +26,12 @@ experiment (see their own sections below).
 """
 
 import logging
+import math
 import os
+from dataclasses import dataclass
 
 import torch
+from megatron.core.optimizer import ParamGroupOverride, ParamKey
 
 from megatron.bridge.models.euro_vl.euro_vl_processor import EuroVLProcessor
 from megatron.bridge.models.euro_vl.euro_vl_provider import EuroVLModelProvider, Qwen3EuroVLModelProvider
@@ -36,10 +39,65 @@ from megatron.bridge.models.euro_vl.moonvit import MoonViTConfig
 from megatron.bridge.models.euro_vl.utils import EUROLLM_PADDED_VOCAB_SIZE
 from megatron.bridge.recipes.common import _sft_common_vlm
 from megatron.bridge.recipes.utils.optimizer_utils import distributed_fused_adam_with_cosine_annealing
-from megatron.bridge.training.config import ConfigContainer
+from megatron.bridge.training.config import (
+    ConfigContainer,
+    OptimizerConfigOverrideProvider,
+    OptimizerConfigOverrideProviderContext,
+)
 
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class VideoPoolLROverrideProvider(OptimizerConfigOverrideProvider):
+    """Standard overrides plus a scaled learning rate for the video pool's parameters.
+
+    The pool's peak and final learning rates are ``video_pool_lr_mult`` times the run's; the warmup
+    and decay shape are shared. Needs every pipeline stage to hold the pool (PP=1). At the anneal rate (5e-6) the CornerAttentionPool barely moved in
+    1000 steps (v/o within 0.3% of their init), and the zero-initialised CAP-T weights would stay
+    near zero, so a pooled anneal can scale the pool's rate alone.
+    """
+
+    video_pool_lr_mult: float = 1.0
+
+    def build_config_overrides(
+        self, context: OptimizerConfigOverrideProviderContext
+    ) -> dict[ParamKey, ParamGroupOverride] | None:
+        """Add the pool's learning-rate group to the standard overrides."""
+        overrides = super().build_config_overrides(context) or {}
+        if self.video_pool_lr_mult != 1.0:
+            opt = context.optimizer_config
+            key = ParamKey(name="*video_pool.*")
+            # The scheduler reads max_lr/min_lr. lr_mult is read by nothing that sets the rate, but
+            # it is part of the key MCore matches saved to current param groups by on resume
+            # (wd_mult, lr_mult, is_expert_parallel, is_decoupled_lr). Without it the pool group
+            # shares the default group's key, and a resume hands the pool's rate to the whole model.
+            overrides[key] = {
+                "max_lr": opt.lr * self.video_pool_lr_mult,
+                "min_lr": opt.min_lr * self.video_pool_lr_mult,
+                "lr_mult": self.video_pool_lr_mult,
+            }
+            chunks = context.model if isinstance(context.model, list) else [context.model]
+            matched = [
+                (n, p.numel())
+                for c in chunks
+                for n, p in c.named_parameters()
+                if p.requires_grad and key.matches(p, n)
+            ]
+            if not matched:
+                raise ValueError("video_pool_lr_mult is set but the model has no trainable video_pool parameters")
+            logger.warning(
+                "video pool LR x%g: max_lr=%.3g min_lr=%.3g on %d tensors / %d params (%s ...)",
+                self.video_pool_lr_mult,
+                overrides[key]["max_lr"],
+                overrides[key]["min_lr"],
+                len(matched),
+                sum(n for _, n in matched),
+                matched[0][0],
+            )
+        return overrides or None
+
 
 _SCRATCH = os.environ["SCRATCH"]
 # Assembled EuroVL HF checkpoint (from eurollm_bridge.py), built on EuroLLM-1.7B-Instruct-2512
@@ -777,6 +835,21 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         raise ValueError(f"EUROVL_VIDEO_POOL_TEMPORAL={video_pool_temporal!r}; expected 0 or 1")
     if video_pool_temporal == "1" and video_pool is None:
         raise ValueError("EUROVL_VIDEO_POOL_TEMPORAL is only valid with EUROVL_VIDEO_POOL set")
+    # EUROVL_VIDEO_POOL_LR_MULT scales the pool's learning rate alone (VideoPoolLROverrideProvider);
+    # unset = the run's rate for every parameter.
+    video_pool_lr_mult = os.environ.get("EUROVL_VIDEO_POOL_LR_MULT") or None
+    if video_pool_lr_mult is not None:
+        if video_pool is None:
+            raise ValueError("EUROVL_VIDEO_POOL_LR_MULT is only valid with EUROVL_VIDEO_POOL set")
+        try:
+            video_pool_lr_mult = float(video_pool_lr_mult)
+        except ValueError:
+            video_pool_lr_mult = math.nan
+        if not (math.isfinite(video_pool_lr_mult) and video_pool_lr_mult > 0):
+            raise ValueError(
+                f"EUROVL_VIDEO_POOL_LR_MULT={os.environ['EUROVL_VIDEO_POOL_LR_MULT']!r}; expected a positive number"
+            )
+        cfg.optimizer_config_override_provider = VideoPoolLROverrideProvider(video_pool_lr_mult=video_pool_lr_mult)
     if video_pool is not None:
         from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOLS
 

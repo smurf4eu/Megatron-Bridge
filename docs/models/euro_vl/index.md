@@ -47,7 +47,9 @@ with `video_merge_kernel_size=3` to match (the recipe switch `EUROVL_VIDEO_POOL`
 
 The chosen policy is written to the exported config.json so evaluation rebuilds it.
 `EUROVL_VIDEO_POOL_TEMPORAL=1` (CAP-T) also feeds the pool each patch's change since the previous
-frame, through zero-initialised weights, so it starts as the plain pool. See
+frame, through zero-initialised weights, so it starts as the plain pool.
+`EUROVL_VIDEO_POOL_LR_MULT` multiplies the pool's learning rate alone (at the anneal rate the pool
+barely trains). See
 [architecture-trace.md](architecture-trace.md#video-tokens-cornerattentionpool-added-2026-10-21-opt-in-untested-in-training).
 
 ### Language backbones

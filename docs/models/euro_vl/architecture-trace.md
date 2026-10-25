@@ -436,6 +436,22 @@ Properties:
   HF model and the vLLM plugin), and refuses mismatched grids inside a video.
 - **Pixel policy:** works with either `EUROVL_VIDEO_POOL_PIXELS` policy.
 
+**Anneal results and the pool's learning rate (measured 2026-10-25).** 1000-step anneals from
+it18615 on the video-heavy stage-1 mixture, benchmarks paired against the control (95% bootstrap):
+
+| Arm | Video, 5 benchmarks pooled | MUIRBench | Training time vs control |
+|---|---|---|---|
+| CAP (`tokens`, 1000 steps) | +0.74 [+0.0, +1.5] | −1.77 [−2.6, −0.8] | 1.20x |
+| CAP-eq (`control`, 706 steps, same samples) | −0.81 [−1.5, −0.1] | −2.62 [−3.6, −1.6] | 0.84x |
+
+Single-image benchmarks moved by less than the noise floor in both arms. CAP's extra pixels are worth
+about 1–2 points on video, so CAP is the base. In both checkpoints the pool barely trained: at the
+anneal rate (5e-6, linear to 0) `v_proj`/`o_proj` ended 0.33% (relative Frobenius) from their
+identity init, so these arms measure a near-fixed corner-mean pool. Zero-initialised CAP-T weights
+would barely move either. `EUROVL_VIDEO_POOL_LR_MULT` (recipe, `VideoPoolLROverrideProvider`) scales
+the pool's peak and final learning rates alone, sharing the run's warmup and decay; the training
+log prints the matched tensors once per rank (`video pool LR x20: max_lr=0.0001 ...`).
+
 **MoonViT recompute (measured 2026-10-24).** The pooled path feeds MoonViT 2.25x the patches per
 video token. Training therefore recomputes MoonViT blocks in backward: `model.video_pool_recompute_blocks`,
 default all 27; training only. 1-node profile at GBS 48, 40 iterations, same data per setting:

@@ -787,3 +787,199 @@ def test_fractional_frame_counts_are_refused():
     feats = torch.randn(2 * 6 * 9, VIT_HIDDEN)
     with pytest.raises(ValueError, match="integer frame counts"):
         pool(feats, torch.tensor([[6, 9], [6, 9]]), frames_per_video=torch.tensor([1.5, 0.5]))
+
+
+class _PooledToy(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.video_pool = torch.nn.Linear(4, 4)
+        self.multi_modal_projector = torch.nn.Linear(4, 4)
+
+
+def _override_context(model, lr=5e-6, min_lr=1e-7):
+    from megatron.bridge.training.config import OptimizerConfigOverrideProviderContext
+
+    return OptimizerConfigOverrideProviderContext(
+        scheduler_config=SimpleNamespace(no_weight_decay_cond_type=None),
+        optimizer_config=SimpleNamespace(lr=lr, min_lr=min_lr, decoupled_lr=None, decoupled_min_lr=None),
+        model=model,
+    )
+
+
+@pytest.fixture
+def single_process_group():
+    import torch.distributed as dist
+
+    created = not dist.is_initialized()
+    if created:
+        dist.init_process_group("gloo", init_method="tcp://127.0.0.1:29533", rank=0, world_size=1)
+    yield
+    if created:
+        dist.destroy_process_group()
+
+
+@pytest.mark.unit
+class TestVideoPoolLR:
+    """VideoPoolLROverrideProvider: the pool's learning rate alone is scaled."""
+
+    def test_pool_group_gets_the_scaled_rates(self):
+        from megatron.bridge.recipes.euro_vl.euro_vl import VideoPoolLROverrideProvider
+
+        model = _PooledToy()
+        overrides = VideoPoolLROverrideProvider(video_pool_lr_mult=20.0).build_config_overrides(
+            _override_context(model)
+        )
+        pool_overrides = [v for k, v in overrides.items() if "max_lr" in v]
+        assert pool_overrides == [{"max_lr": pytest.approx(1e-4), "min_lr": pytest.approx(2e-6), "lr_mult": 20.0}]
+        (pool_key,) = [k for k, v in overrides.items() if "max_lr" in v]
+        names = [n for n, p in model.named_parameters() if pool_key.matches(p, n)]
+        assert names == ["video_pool.weight", "video_pool.bias"]
+        # DDP / Float16Module prefixes still match.
+        assert pool_key.matches(model.video_pool.weight, "module.module.video_pool.weight")
+        assert not pool_key.matches(model.multi_modal_projector.weight, "module.multi_modal_projector.weight")
+
+    def test_mult_one_is_the_standard_provider(self):
+        from megatron.bridge.recipes.euro_vl.euro_vl import VideoPoolLROverrideProvider
+        from megatron.bridge.training.config import OptimizerConfigOverrideProvider
+
+        model = _PooledToy()
+        ctx = _override_context(model)
+        assert VideoPoolLROverrideProvider().build_config_overrides(
+            ctx
+        ) == OptimizerConfigOverrideProvider().build_config_overrides(ctx)
+
+    def test_param_groups_and_schedule(self, single_process_group):
+        """Through MCore's grouping and scheduler: the pool runs at 20x, everything else at 1x."""
+        from megatron.core.optimizer import OptimizerConfig, _get_param_groups
+        from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
+
+        from megatron.bridge.recipes.euro_vl.euro_vl import VideoPoolLROverrideProvider
+
+        model = _PooledToy()
+        opt_cfg = OptimizerConfig(lr=5e-6, min_lr=0.0, weight_decay=0.1)
+        overrides = VideoPoolLROverrideProvider(video_pool_lr_mult=20.0).build_config_overrides(
+            _override_context(model, lr=5e-6, min_lr=0.0)
+        )
+        groups = _get_param_groups([model], opt_cfg, overrides)
+        group_of = {id(p): g for g in groups for p in g["params"]}
+        # The pool's bias keeps wd_mult=0 alongside the scaled rate (overrides combine, no conflict).
+        assert group_of[id(model.video_pool.bias)]["wd_mult"] == 0.0
+        assert group_of[id(model.video_pool.bias)]["max_lr"] == pytest.approx(1e-4)
+        assert group_of[id(model.multi_modal_projector.weight)]["max_lr"] == pytest.approx(5e-6)
+        assert group_of[id(model.multi_modal_projector.weight)]["default_config"] is True
+        assert group_of[id(model.video_pool.weight)]["default_config"] is False
+
+        optimizer = torch.optim.AdamW(groups)
+        sched = OptimizerParamScheduler(
+            optimizer,
+            init_lr=0.0,
+            max_lr=5e-6,
+            min_lr=0.0,
+            lr_warmup_steps=10,
+            lr_decay_steps=100,
+            lr_decay_style="linear",
+            start_wd=0.1,
+            end_wd=0.1,
+            wd_incr_steps=100,
+            wd_incr_style="constant",
+        )
+        for step, expected_base in ((5, 2.5e-6), (10, 5e-6), (55, 2.5e-6), (100, 0.0)):
+            sched.num_steps = 0
+            sched.step(step)
+            assert group_of[id(model.multi_modal_projector.weight)]["lr"] == pytest.approx(expected_base)
+            assert group_of[id(model.video_pool.weight)]["lr"] == pytest.approx(20 * expected_base)
+
+
+@pytest.mark.unit
+def test_pool_lr_survives_a_resume(single_process_group):
+    """Saved and current param groups are matched on resume by (wd_mult, lr_mult, is_expert_parallel,
+    is_decoupled_lr). A max_lr-only override shares the default group's key, and the resume handed
+    the pool's 20x rate to every other parameter while the logged rate stayed at the base."""
+    import copy
+
+    from megatron.core.optimizer import OptimizerConfig, _get_param_groups
+    from megatron.core.optimizer.distrib_optimizer import DistributedOptimizer
+    from megatron.core.optimizer_param_scheduler import OptimizerParamScheduler
+
+    from megatron.bridge.recipes.euro_vl.euro_vl import VideoPoolLROverrideProvider
+
+    model = _PooledToy()
+    opt_cfg = OptimizerConfig(lr=5e-6, min_lr=0.0, weight_decay=0.1)
+    overrides = VideoPoolLROverrideProvider(video_pool_lr_mult=20.0).build_config_overrides(
+        _override_context(model, lr=5e-6, min_lr=0.0)
+    )
+    inner = torch.optim.AdamW(_get_param_groups([model], opt_cfg, overrides))
+    for p in model.parameters():
+        p.grad = torch.zeros_like(p)
+    inner.step()
+    # DistributedOptimizer.state_dict/load_state_dict on a stand-in self: the same code path a
+    # checkpoint resume runs for the param groups.
+    fake = SimpleNamespace(
+        ddp_config=SimpleNamespace(use_megatron_fsdp=False),
+        optimizer=inner,
+        grad_scaler=None,
+        config=SimpleNamespace(fp16=False),
+        param_groups=inner.param_groups,
+    )
+    DistributedOptimizer.load_state_dict(fake, copy.deepcopy(DistributedOptimizer.state_dict(fake)))
+
+    sched = OptimizerParamScheduler(
+        inner,
+        init_lr=0.0,
+        max_lr=5e-6,
+        min_lr=0.0,
+        lr_warmup_steps=10,
+        lr_decay_steps=100,
+        lr_decay_style="linear",
+        start_wd=0.1,
+        end_wd=0.1,
+        wd_incr_steps=100,
+        wd_incr_style="constant",
+    )
+    sched.step(10)
+    lr_of = {id(p): g["lr"] for g in inner.param_groups for p in g["params"]}
+    assert lr_of[id(model.video_pool.weight)] == pytest.approx(1e-4)
+    assert lr_of[id(model.video_pool.bias)] == pytest.approx(1e-4)
+    assert lr_of[id(model.multi_modal_projector.weight)] == pytest.approx(5e-6)
+    assert lr_of[id(model.multi_modal_projector.bias)] == pytest.approx(5e-6)
+
+
+class TestRecipeVideoPoolLR:
+    """EUROVL_VIDEO_POOL_LR_MULT on the SFT recipe (cluster only)."""
+
+    @pytest.fixture
+    def recipes(self):
+        import os
+
+        from megatron.bridge.recipes.euro_vl import euro_vl as recipes
+
+        needed = (recipes.QWEN3_EUROVL_HF, f"{recipes.EUROVL_RUNS}/qwen3_pa_pyav_vect/iter_0003720/")
+        if not all(os.path.isdir(p) for p in needed):
+            pytest.skip("needs the Qwen3EuroVL processor and PA checkpoint (cluster only)")
+        return recipes
+
+    def test_sets_the_provider(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_LR_MULT", "20")
+        provider = recipes.qwen3_euro_vl_2b_sft_config().optimizer_config_override_provider
+        assert isinstance(provider, recipes.VideoPoolLROverrideProvider)
+        assert provider.video_pool_lr_mult == 20.0
+
+    def test_default_keeps_the_standard_provider(self, recipes, monkeypatch):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.delenv("EUROVL_VIDEO_POOL_LR_MULT", raising=False)
+        provider = recipes.qwen3_euro_vl_2b_sft_config().optimizer_config_override_provider
+        assert type(provider) is not recipes.VideoPoolLROverrideProvider
+
+    def test_needs_a_pool(self, recipes, monkeypatch):
+        monkeypatch.delenv("EUROVL_VIDEO_POOL", raising=False)
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_LR_MULT", "20")
+        with pytest.raises(ValueError, match="only valid with EUROVL_VIDEO_POOL"):
+            recipes.qwen3_euro_vl_2b_sft_config()
+
+    @pytest.mark.parametrize("bad", ["0", "-3", "nan", "inf", "fast"])
+    def test_bad_values_raise(self, recipes, monkeypatch, bad):
+        monkeypatch.setenv("EUROVL_VIDEO_POOL", "corner_attention")
+        monkeypatch.setenv("EUROVL_VIDEO_POOL_LR_MULT", bad)
+        with pytest.raises(ValueError, match="EUROVL_VIDEO_POOL_LR_MULT"):
+            recipes.qwen3_euro_vl_2b_sft_config()

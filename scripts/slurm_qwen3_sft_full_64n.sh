@@ -191,8 +191,10 @@ if [ "$CHAIN" = "1" ] && [ "$END_ITER" -lt "$TRAIN_ITERS" ]; then
     # Do not resubmit if a successor is already queued -- e.g. a link submitted by hand with
     # --dependency on this job. Without this guard both would start at once, resume from the
     # same checkpoint and write the same SAVE_DIR concurrently, corrupting the tracker.
+    # `|| true`: grep -v exits 1 when this job is the only one listed (the normal case), and under
+    # `set -euo pipefail` that silently killed the script here, so no link was ever resubmitted.
     PENDING=$(squeue -h -u "$USER" -n "$SLURM_JOB_NAME" -o "%i" 2>/dev/null \
-        | grep -v "^${SLURM_JOB_ID}$" | tr '\n' ' ')
+        | grep -v "^${SLURM_JOB_ID}$" | tr '\n' ' ' || true)
     if [ -n "${PENDING// /}" ]; then
         echo "successor already queued (job(s): $PENDING): not resubmitting."
         exit 0

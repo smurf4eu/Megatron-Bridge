@@ -238,7 +238,8 @@ eval image at quality q (225-doc subset):
 Real-world images are commonly q70-85, right around the dip.
 
 **Fix (training side):** `JpegAugmentConfig(prob=0.5, quality_min=60, quality_max=100)` in
-`qwen3_euro_vl_2b_sft_config`. Of the open VLMs checked, only InternVL documents this (2.0-3.5:
+both full-SFT recipes (`_sft_task_encoders`; the EuroLLM recipe gained it, with bf16 loader pixels
+and a separate validation encoder, on 2026-10-26). Of the open VLMs checked, only InternVL documents this (2.0-3.5:
 every image, q75-100, 4:2:0, images only; PaliGemma reports q75-95 at an undisclosed rate); Qwen,
 GLM and the Nemotron VL family show no JPEG augmentation, and no one has published an ablation. Ours
 differs on purpose: half the images keep their stored bytes, to protect clean accuracy, and the floor

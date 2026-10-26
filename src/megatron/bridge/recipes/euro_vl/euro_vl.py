@@ -195,6 +195,47 @@ def _make_euro_vl_2b_provider() -> EuroVLModelProvider:
 # =============================================================================
 # EuroVL 2B SFT Configuration
 # =============================================================================
+def _sft_task_encoders(processor, seq_length: int, pixel_dtype: torch.dtype) -> tuple:
+    """Training and validation task encoders for a full-SFT recipe, shared by every backbone.
+
+    Both encoders: sqrt loss weighting, the answer-trim rule (``min_answer_tokens_after_trim=128``)
+    and loader pixels in ``pixel_dtype`` (the model's params dtype; float32 pixels doubled the
+    loader's host memory and spilled into GH200 HBM, see architecture-trace.md).
+
+    JPEG augmentation, training only. Every stored training image is JPEG q92, and iter 18615's
+    grounding collapses on re-compressed images, worst around q75 (RefCOCO testA 31.3 at q75 vs
+    89.4 clean). Half the images are re-encoded at a uniform quality in 60-100, covering
+    real-world q70-85 and that dip; the other half keep their stored bytes, protecting clean
+    accuracy. A grounding-only anneal with it lifts q75 to 88.5 (architecture-trace.md). Validation
+    gets an identical encoder without it, so val loss stays comparable with earlier runs.
+    ``EUROVL_JPEG_AUG_PROB=0`` turns it off (e.g. an anneal arm compared with a control that ran
+    without it); the encoder objects are built here, so CLI overrides cannot reach it.
+
+    Args:
+        processor: The recipe's EuroVL processor (carries the seq_length-derived video budget).
+        seq_length: Packed sequence length.
+        pixel_dtype: dtype of ``pixel_values`` / ``pixel_values_videos`` handed to the model.
+
+    Returns:
+        ``(train_task_encoder, validation_task_encoder)``.
+    """
+    from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder, JpegAugmentConfig
+
+    jpeg_prob = float(os.environ.get("EUROVL_JPEG_AUG_PROB", "0.5"))
+    common = dict(
+        processor=processor,
+        seq_length=seq_length,
+        sqrt_loss_weighting=True,
+        min_answer_tokens_after_trim=128,
+        pixel_dtype=pixel_dtype,
+    )
+    train = EuroVLTaskEncoder(
+        **common,
+        jpeg_augment=JpegAugmentConfig(prob=jpeg_prob, quality_min=60, quality_max=100) if jpeg_prob > 0 else None,
+    )
+    return train, EuroVLTaskEncoder(**common)
+
+
 def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
     """Shared builder for :func:`euro_vl_2b_sft_config` and :func:`euro_vl_2b_pa_sft_config`.
 
@@ -399,6 +440,12 @@ def euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         )
     cfg.checkpoint.pretrained_checkpoint = pa_checkpoint
     logger.info("Continuing from PA checkpoint: %s", cfg.checkpoint.pretrained_checkpoint)
+
+    # Same training/validation encoders as the Qwen3 full SFT (bf16 pixels, train-only JPEG
+    # augmentation, clean validation encoder); the base config's processor is reused.
+    cfg.dataset.task_encoder, cfg.dataset.validation_task_encoder = _sft_task_encoders(
+        cfg.dataset.task_encoder.processor, seq_length, cfg.model.params_dtype
+    )
 
     # Full-SFT schedule: same shape as PA (10% linear warmup, cosine decay over the run), but a
     # lower peak LR since this stage fine-tunes the whole model (LLM+vision+projector) rather
@@ -757,7 +804,6 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     Raises:
         FileNotFoundError: If the Qwen3 PA checkpoint is missing.
     """
-    from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder, JpegAugmentConfig
     from megatron.bridge.models.euro_vl.euro_vl_processor import Qwen3EuroVLProcessor
 
     cfg = _build_qwen3_base_sft_config()
@@ -796,19 +842,10 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     cfg.optimizer = opt_cfg
     cfg.scheduler = scheduler_cfg
 
-    # Full blend + the EuroLLM SFT's answer-trim rule. The task encoder is rebuilt (rather than
-    # mutated) so the trim threshold goes through its constructor validation; the processor is
-    # reused, since it already carries the seq_length-derived video token budget.
-    #
-    # JPEG augmentation, training only. Every stored training image is JPEG q92, and iter 18615's
-    # grounding collapses on re-compressed images, worst around q75 (RefCOCO testA 31.3 at q75 vs
-    # 89.4 clean). Half the images are re-encoded at a uniform quality in 60-100, covering
-    # real-world q70-85 and that dip; the other half keep their stored bytes, protecting clean
-    # accuracy. A grounding-only anneal with it lifts q75 to 88.5 (architecture-trace.md). Validation gets
-    # an identical encoder without it, so val loss stays comparable with earlier runs.
-    # EUROVL_JPEG_AUG_PROB=0 turns it off (e.g. an anneal arm compared with a control that ran
-    # without it); the encoder object is built here, so CLI overrides cannot reach it.
-    jpeg_prob = float(os.environ.get("EUROVL_JPEG_AUG_PROB", "0.5"))
+    # Full blend + the shared SFT encoders (_sft_task_encoders: answer trim, bf16 pixels, train-only
+    # JPEG augmentation, clean validation encoder). The encoders are rebuilt (rather than mutated)
+    # so their settings go through constructor validation; the processor is reused, since it
+    # already carries the seq_length-derived video token budget.
     processor = cfg.dataset.task_encoder.processor
     # Opt-in video pooling (CornerAttentionPool, docs/models/euro_vl/architecture-trace.md). Off by
     # default: EUROVL_VIDEO_POOL unset keeps the model and processor exactly as they are. Set to
@@ -883,20 +920,8 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
             min_pixels=policy["min_pixels"],
             max_frames=64,
         )
-    cfg.dataset.task_encoder = EuroVLTaskEncoder(
-        processor=processor,
-        seq_length=seq_length,
-        sqrt_loss_weighting=True,
-        min_answer_tokens_after_trim=128,
-        jpeg_augment=JpegAugmentConfig(prob=jpeg_prob, quality_min=60, quality_max=100) if jpeg_prob > 0 else None,
-        pixel_dtype=cfg.model.params_dtype,
-    )
-    cfg.dataset.validation_task_encoder = EuroVLTaskEncoder(
-        processor=processor,
-        seq_length=seq_length,
-        sqrt_loss_weighting=True,
-        min_answer_tokens_after_trim=128,
-        pixel_dtype=cfg.model.params_dtype,
+    cfg.dataset.task_encoder, cfg.dataset.validation_task_encoder = _sft_task_encoders(
+        processor, seq_length, cfg.model.params_dtype
     )
     cfg.dataset.mixture_file = os.path.join(EUROVL_ENERGON_ROOT, "mixture.yaml")
     cfg.dataset.seq_length = seq_length

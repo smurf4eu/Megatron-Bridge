@@ -424,17 +424,53 @@ def test_video_frames_are_not_augmented():
 # --- recipe -------------------------------------------------------------------------------------
 
 
-def test_qwen3_sft_recipe_augments_training_only():
+_SFT_RECIPES = {
+    # recipe name -> (assembled HF dir attribute, PA checkpoint path relative to EUROVL_RUNS)
+    "euro_vl_2b_sft_config": ("EUROVL_HF", "eurollm_pa_v2_v128512/iter_0003720/"),
+    "qwen3_euro_vl_2b_sft_config": ("QWEN3_EUROVL_HF", "qwen3_pa_pyav_vect/iter_0003720/"),
+}
+_ENCODER_ATTRS = (
+    "seq_length",
+    "sqrt_loss_weighting",
+    "min_answer_tokens_after_trim",
+    "supervise_turn_end",
+    "pixel_dtype",
+)
+
+
+def _sft_recipe(name):
     from megatron.bridge.recipes.euro_vl import euro_vl as recipes
 
-    needed = (recipes.QWEN3_EUROVL_HF, f"{recipes.EUROVL_RUNS}/qwen3_pa_pyav_vect/iter_0003720/")
-    if not all(os.path.isdir(p) for p in needed):
-        pytest.skip("needs the Qwen3EuroVL processor and PA checkpoint (cluster only)")
+    hf_attr, pa = _SFT_RECIPES[name]
+    if not all(os.path.isdir(p) for p in (getattr(recipes, hf_attr), f"{recipes.EUROVL_RUNS}/{pa}")):
+        pytest.skip(f"{name} needs its processor and PA checkpoint (cluster only)")
+    return getattr(recipes, name)()
 
-    cfg = recipes.qwen3_euro_vl_2b_sft_config()
+
+@pytest.mark.parametrize("name", sorted(_SFT_RECIPES))
+def test_sft_recipe_augments_training_only(name, monkeypatch):
+    monkeypatch.delenv("EUROVL_JPEG_AUG_PROB", raising=False)
+    cfg = _sft_recipe(name)
     train, val = cfg.dataset.task_encoder, cfg.dataset.validation_task_encoder
     assert train.jpeg_augment == _RECIPE_CONFIG
     assert val is not None and val.jpeg_augment is None
     assert val.processor is train.processor
-    for attr in ("seq_length", "sqrt_loss_weighting", "min_answer_tokens_after_trim", "supervise_turn_end"):
+    assert train.pixel_dtype == cfg.model.params_dtype == torch.bfloat16
+    for attr in _ENCODER_ATTRS:
         assert getattr(val, attr) == getattr(train, attr), attr
+
+
+def test_sft_recipes_share_encoder_settings(monkeypatch):
+    """Both backbones' full SFT feed the same data treatment; only the processor differs."""
+    monkeypatch.delenv("EUROVL_JPEG_AUG_PROB", raising=False)
+    eurollm, qwen3 = (_sft_recipe(n) for n in sorted(_SFT_RECIPES))
+    for which in ("task_encoder", "validation_task_encoder"):
+        a, b = getattr(eurollm.dataset, which), getattr(qwen3.dataset, which)
+        for attr in _ENCODER_ATTRS + ("jpeg_augment",):
+            assert getattr(a, attr) == getattr(b, attr), f"{which}.{attr}"
+
+
+@pytest.mark.parametrize("name", sorted(_SFT_RECIPES))
+def test_sft_recipe_jpeg_switch_off(name, monkeypatch):
+    monkeypatch.setenv("EUROVL_JPEG_AUG_PROB", "0")
+    assert _sft_recipe(name).dataset.task_encoder.jpeg_augment is None

@@ -123,6 +123,17 @@ All exported from [`src/megatron/bridge/recipes/euro_vl/euro_vl.py`](../../../sr
 | `euro_vl_2b_sft_config` | full SFT | EuroLLM-1.7B |
 | `qwen3_euro_vl_pa_sft_config` | projector alignment | Qwen3-1.7B |
 | `qwen3_euro_vl_2b_sft_config` | full SFT | Qwen3-1.7B |
+
+Both full-SFT recipes build their task encoders with one shared helper (`_sft_task_encoders`):
+sqrt loss weighting, the 128-token answer-trim rule, loader pixels in the model dtype (bf16),
+train-only JPEG augmentation and a clean validation encoder. Only the backbone, tokenizer and
+processor differ.
+
+64-node launchers, one per backbone: `scripts/slurm_qwen3_sft_full_64n.sh` and
+`scripts/slurm_eurollm_sft_full_64n.sh`. Each chains 11-hour links under the 12-hour QoS, binds
+host memory to the Grace NUMA nodes, and requires `TRAIN_ITERS` (one epoch of the current mixture,
+from the token census). `SAVE_DIR` is stamped with its recipe, and a launch refuses a directory
+from another recipe or an unstamped older run.
 | `gemma_euro_vl_pa_sft_config` | projector alignment | Tower-Plus-2B |
 
 ## Data pipeline
@@ -142,7 +153,7 @@ Five behaviours worth knowing:
   emit.
 * **Message trees** — branching conversations are packed once with per-token subsegment ids
   and branch-isolated attention. See [message-tree-packing.md](message-tree-packing.md).
-* **Train-only JPEG augmentation** (`qwen3_euro_vl_2b_sft_config`) — nearly every stored
+* **Train-only JPEG augmentation** (both full-SFT recipes) — nearly every stored
   training image is JPEG q92, and the model trained on that one compression level lost
   grounding on re-compressed images, worst around q75 (RefCOCO testA 89.4 clean, 31.3 at q75,
   76.9 at q50). A 500-iteration grounding-only anneal with the augmentation flattens the curve:

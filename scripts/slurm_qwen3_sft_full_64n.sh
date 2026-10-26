@@ -8,9 +8,19 @@
 # latest_checkpointed_iteration.txt reaches TRAIN_ITERS. checkpoint.load ==
 # checkpoint.save, so every link resumes from the previous one's checkpoint.
 #
-#   sbatch scripts/slurm_qwen3_sft_full_64n.sh
-#   NNODES=32 sbatch ... scripts/slurm_qwen3_sft_full_64n.sh   # fewer nodes
-#   CHAIN=0  sbatch scripts/slurm_qwen3_sft_full_64n.sh        # single link only
+#   TRAIN_ITERS=<from the token census> sbatch scripts/slurm_qwen3_sft_full_64n.sh
+#   TRAIN_ITERS=... sbatch --nodes=32 scripts/slurm_qwen3_sft_full_64n.sh   # fewer nodes
+#   TRAIN_ITERS=... CHAIN=0 sbatch scripts/slurm_qwen3_sft_full_64n.sh      # single link only
+#
+# SAVE_DIR is stamped with the recipe on the first link (run.recipe); a launch refuses a SAVE_DIR
+# stamped by another recipe, or one holding a checkpoint without a stamp (an older run), so a new
+# run can never silently resume someone else's checkpoint. The EuroLLM twin is
+# scripts/slurm_eurollm_sft_full_64n.sh.
+#
+# Smoke (1 node, two 10-iteration links, the second resuming the first):
+#   TRAIN_ITERS=20 SAVE_INTERVAL=10 EVAL_INTERVAL=10 EVAL_ITERS=2 GBS=16 SAVE_DIR=<scratch dir> \
+#   EXTRA_ARGS="train.exit_interval=10" CHAIN_SBATCH_ARGS="--time=00:45:00" \
+#   sbatch --nodes=1 --time=00:45:00 scripts/slurm_qwen3_sft_full_64n.sh
 # ==============================================================================
 
 #SBATCH --job-name=qwen3-sft-full
@@ -28,7 +38,9 @@ set -euo pipefail
 mkdir -p logs/qwen3_sft_full
 
 RECIPE="${RECIPE:-qwen3_euro_vl_2b_sft_config}"
-TRAIN_ITERS="${TRAIN_ITERS:-18615}"      # 1 epoch of the full mixture (156.2B tokens / 8.39M per iter)
+# No default: one epoch = census tokens / tokens per iteration, recomputed whenever the mixture
+# changes (the 2026-10 mixture's 18,615 is stale once datasets are added).
+: "${TRAIN_ITERS:?set TRAIN_ITERS (one epoch of the current mixture, from the token census)}"
 GBS="${GBS:-1024}"
 # ~1.7 h apart at the measured ~12.6 s/iter -> 37 checkpoints, 1.07 TB. Deliberately tighter
 # than the steady-state optimum: run 2175069 lost 4 h of 64-node compute because no checkpoint
@@ -78,8 +90,12 @@ VAL_PACK_BUF="${VAL_PACK_BUF:-32}"
 # Stop and save this many minutes in, leaving head-room under the 12 h wall for
 # the final async checkpoint to flush before Slurm kills the step.
 EXIT_MINS="${EXIT_MINS:-660}"            # 11 h of a 12 h job
-SAVE_DIR="${SAVE_DIR:-/e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_mix}"
-RUN_NAME="${RUN_NAME:-qwen3-sft-full-mix}"
+SAVE_DIR="${SAVE_DIR:-/e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_quokka}"
+RUN_NAME="${RUN_NAME:-qwen3-sft-full-quokka}"
+# Extra Hydra-style overrides appended to the training command (smoke tests, one-off settings).
+EXTRA_ARGS="${EXTRA_ARGS:-}"
+# Extra sbatch flags for the chained link (e.g. --time for a short smoke).
+CHAIN_SBATCH_ARGS="${CHAIN_SBATCH_ARGS:-}"
 
 CHAIN="${CHAIN:-1}"
 # Slurm runs a SPOOLED COPY of this file, so $0 is not a usable path for resubmission.
@@ -112,20 +128,34 @@ export MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}"
 
 cd "$HOME/Megatron-Bridge"
 mkdir -p "$SAVE_DIR"
+STAMP="$SAVE_DIR/run.recipe"
+if [ -f "$STAMP" ]; then
+    [ "$(cat "$STAMP")" = "$RECIPE" ] || { echo "SAVE_DIR $SAVE_DIR belongs to recipe $(cat "$STAMP"), not $RECIPE"; exit 1; }
+elif [ -f "$TRACKER" ]; then
+    echo "SAVE_DIR $SAVE_DIR already holds a checkpoint from an unstamped run; pick a new SAVE_DIR"; exit 1
+else
+    echo "$RECIPE" > "$STAMP"
+fi
 
 echo "=== $(date) | job ${SLURM_JOB_ID} | nodes=${SLURM_JOB_NUM_NODES} | world=$((4 * SLURM_JOB_NUM_NODES)) ==="
 echo "recipe=$RECIPE  train_iters=$TRAIN_ITERS  resuming_from=$START_ITER"
 echo "gbs=$GBS save_interval=$SAVE_INTERVAL eval=$EVAL_ITERS/$EVAL_INTERVAL exit_after=${EXIT_MINS}min"
 echo "workers: train=$NUM_WORKERS val=$VAL_WORKERS | pack_buf: train=$PACK_BUF val=$VAL_PACK_BUF"
-echo "save_dir=$SAVE_DIR"
+echo "save_dir=$SAVE_DIR run_name=$RUN_NAME commit=$(git rev-parse --short HEAD 2>/dev/null) extra=$EXTRA_ARGS"
 df -h /e/scratch/e-ext-2025e01-100 | tail -1
+
+# GH200: each GPU's HBM is also a CPU-less NUMA node, and host pages (data-loader buffers, page
+# cache) spill into it under host-memory pressure, invisible until a CUDA OOM (CornerAttentionPool
+# arm, job 2440795). Bind host memory to the Grace nodes so an overflow fails as a host OOM.
+CPU_NODES=$(numactl -H | awk '/^node [0-9]+ cpus: [0-9]/ {print $2}' | paste -sd,)
+echo "host memory bound to NUMA nodes: $CPU_NODES"
 
 # `|| RC=$?` is load-bearing: `set -e` at the top of this script otherwise aborts the whole
 # batch script the moment srun returns non-zero, so RC and the chain block below were
 # unreachable on every failure path. Job 2242091 died at iteration ~1750 with a valid
 # checkpoint at 1500 and did NOT resubmit because of this.
 RC=0
-srun --gpu-bind=none ./apptainer.sh \
+srun --gpu-bind=none numactl --membind="$CPU_NODES" ./apptainer.sh \
     uv run --no-sync python scripts/training/run_recipe.py \
         --recipe "$RECIPE" --step_func vlm_step \
         logger.log_interval=10 \
@@ -146,7 +176,7 @@ srun --gpu-bind=none ./apptainer.sh \
         checkpoint.save_interval="$SAVE_INTERVAL" \
         checkpoint.async_save=true \
         validation.eval_interval="$EVAL_INTERVAL" \
-        validation.eval_iters="$EVAL_ITERS" || RC=$?
+        validation.eval_iters="$EVAL_ITERS" $EXTRA_ARGS || RC=$?
 
 END_ITER=$( [ -f "$TRACKER" ] && cat "$TRACKER" || echo 0 )
 echo "=== $(date) | job ${SLURM_JOB_ID} finished rc=$RC | iteration $START_ITER -> $END_ITER ==="
@@ -167,7 +197,10 @@ if [ "$CHAIN" = "1" ] && [ "$END_ITER" -lt "$TRAIN_ITERS" ]; then
         echo "successor already queued (job(s): $PENDING): not resubmitting."
         exit 0
     fi
-    NEXT=$(sbatch --parsable --nodes="${SLURM_JOB_NUM_NODES}" "$SELF")
+    # Keep this run's job name: the successor guard above matches on it, so a chained link
+    # submitted under the script's default name would collide with another run's links.
+    # shellcheck disable=SC2086
+    NEXT=$(sbatch --parsable --nodes="${SLURM_JOB_NUM_NODES}" --job-name="$SLURM_JOB_NAME" $CHAIN_SBATCH_ARGS "$SELF")
     echo "chained next link: job $NEXT  ($END_ITER / $TRAIN_ITERS done)"
 else
     echo "chain complete or disabled ($END_ITER / $TRAIN_ITERS)."

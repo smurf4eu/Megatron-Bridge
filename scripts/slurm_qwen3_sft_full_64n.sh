@@ -8,9 +8,9 @@
 # latest_checkpointed_iteration.txt reaches TRAIN_ITERS. checkpoint.load ==
 # checkpoint.save, so every link resumes from the previous one's checkpoint.
 #
-#   TRAIN_ITERS=<from the token census> sbatch scripts/slurm_qwen3_sft_full_64n.sh
-#   TRAIN_ITERS=... sbatch --nodes=32 scripts/slurm_qwen3_sft_full_64n.sh   # fewer nodes
-#   TRAIN_ITERS=... CHAIN=0 sbatch scripts/slurm_qwen3_sft_full_64n.sh      # single link only
+#   sbatch scripts/slurm_qwen3_sft_full_64n.sh                  # 1 epoch (TRAIN_ITERS=24546)
+#   sbatch --nodes=32 scripts/slurm_qwen3_sft_full_64n.sh       # fewer nodes
+#   CHAIN=0 sbatch scripts/slurm_qwen3_sft_full_64n.sh          # single link only
 #
 # SAVE_DIR is stamped with the recipe on the first link (run.recipe); a launch refuses a SAVE_DIR
 # stamped by another recipe, or one holding a checkpoint without a stamp (an older run), so a new
@@ -38,16 +38,18 @@ set -euo pipefail
 mkdir -p logs/qwen3_sft_full
 
 RECIPE="${RECIPE:-qwen3_euro_vl_2b_sft_config}"
-# No default: one epoch = census tokens / tokens per iteration, recomputed whenever the mixture
-# changes (the 2026-10 mixture's 18,615 is stale once datasets are added).
-: "${TRAIN_ITERS:?set TRAIN_ITERS (one epoch of the current mixture, from the token census)}"
+# One epoch of the Quokka mixture: the 2026-10-26 token census gives 197.5B weighted train tokens
+# = 23,546 iterations at 1024 x 8192 and full packing. The real FFD at packing_buffer_size=256 fills
+# ~98.7% on this mixture's length profile (sanity_check/perf/sim_pack_fill.py over the census means),
+# so one epoch is ~23,900 iterations; 24,546 adds ~3% for overflow samples that are skipped.
+# Recompute from the census whenever mixture.yaml changes (the previous mixture's was 18,615).
+TRAIN_ITERS="${TRAIN_ITERS:-24546}"
 GBS="${GBS:-1024}"
-# ~1.7 h apart at the measured ~12.6 s/iter -> 37 checkpoints, 1.07 TB. Deliberately tighter
-# than the steady-state optimum: run 2175069 lost 4 h of 64-node compute because no checkpoint
-# had been written yet when it died. (That death itself was NOT a checkpointing problem -- it
-# was the validation-loader OOM, see VAL_WORKERS below; 2175069 ran save_interval=2000 so no
-# save was even due at the iteration it died on.) Raise it again once a few links complete.
-SAVE_INTERVAL="${SAVE_INTERVAL:-500}"
+# ~3.5 h apart at the measured ~12.6 s/iter -> 25 checkpoints, ~0.7 TB per run (29 GB each). Every
+# link also saves when it exits (exit_duration_in_mins), so a crash costs at most one interval.
+# Was 500 while the first links were unproven: run 2175069 lost 4 h of 64-node compute because no
+# checkpoint had been written yet when it died (of the validation-loader OOM, see VAL_WORKERS below).
+SAVE_INTERVAL="${SAVE_INTERVAL:-1000}"
 EVAL_INTERVAL="${EVAL_INTERVAL:-1000}"
 # 8 x GBS = 8192 validation samples. The standard error of a loss mean over 8k samples is far
 # below any difference we act on, and lowering this from 32 more than repays the eval slowdown

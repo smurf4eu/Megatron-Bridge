@@ -123,6 +123,7 @@ All exported from [`src/megatron/bridge/recipes/euro_vl/euro_vl.py`](../../../sr
 | `euro_vl_2b_sft_config` | full SFT | EuroLLM-1.7B |
 | `qwen3_euro_vl_pa_sft_config` | projector alignment | Qwen3-1.7B |
 | `qwen3_euro_vl_2b_sft_config` | full SFT | Qwen3-1.7B |
+| `gemma_euro_vl_pa_sft_config` | projector alignment | Tower-Plus-2B |
 
 Both full-SFT recipes build their task encoders with one shared helper (`_sft_task_encoders`):
 sqrt loss weighting, the 128-token answer-trim rule, loader pixels in the model dtype (bf16),
@@ -131,10 +132,11 @@ processor differ.
 
 64-node launchers, one per backbone: `scripts/slurm_qwen3_sft_full_64n.sh` and
 `scripts/slurm_eurollm_sft_full_64n.sh`. Each chains 11-hour links under the 12-hour QoS, binds
-host memory to the Grace NUMA nodes, and requires `TRAIN_ITERS` (one epoch of the current mixture,
-from the token census). `SAVE_DIR` is stamped with its recipe, and a launch refuses a directory
-from another recipe or an unstamped older run.
-| `gemma_euro_vl_pa_sft_config` | projector alignment | Tower-Plus-2B |
+host memory to the Grace NUMA nodes, and defaults to one epoch of the Quokka mixture:
+`TRAIN_ITERS=24546` (197.5B weighted train tokens in the 2026-10-26 token census = 23,546
+iterations at 1024 x 8192 and full packing; FFD fills ~98.7% at buffer 256, so an epoch is ~23,900,
+plus ~3% for skipped overflow) with a checkpoint every 1,000 iterations. `SAVE_DIR` is stamped with its recipe, and a launch refuses a directory from another
+recipe or an unstamped older run.
 
 ## Data pipeline
 

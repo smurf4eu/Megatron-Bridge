@@ -143,7 +143,11 @@ class EuroVLEnergonProvider(EnergonProvider):
         idx = os.path.join(meta, "index.sqlite")
         if not os.path.exists(idx):
             raise FileNotFoundError(f"{idx} not found — is {path} prepared (energon prepare)?")
-        con = sqlite3.connect(f"file:{idx}?mode=ro", uri=True)
+        # immutable=1: a prepared index never changes, so sqlite skips file locking entirely. Every
+        # rank opens every dataset's index here (256 ranks x ~520 datasets per 64-node job), and on
+        # the shared filesystem the lock calls of a plain mode=ro open failed under that load with
+        # "disk I/O error", killing the run at start-up (jobs 2508439/41, 2533595).
+        con = sqlite3.connect(f"file:{idx}?mode=ro&immutable=1", uri=True)
         try:
             total = int(con.execute("select count(*) from samples").fetchone()[0])
             split_path = os.path.join(meta, "split.yaml")

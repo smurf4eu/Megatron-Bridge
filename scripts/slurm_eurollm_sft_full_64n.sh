@@ -152,6 +152,40 @@ df -h /e/scratch/e-ext-2025e01-100 | tail -1
 CPU_NODES=$(numactl -H | awk '/^node [0-9]+ cpus: [0-9]/ {print $2}' | paste -sd,)
 echo "host memory bound to NUMA nodes: $CPU_NODES"
 
+# Pending links of THIS run (same job name), other than this job. `|| true`: grep -v exits 1 when
+# nothing is left, which under `set -euo pipefail` would end the script (it once silently stopped
+# every chain).
+other_pending() {
+    squeue -h -u "$USER" -n "$SLURM_JOB_NAME" -t PENDING -o "%i" 2>/dev/null \
+        | grep -v "^${SLURM_JOB_ID}$" | tr '\n' ' ' || true
+}
+
+# The successor is queued when a link STARTS (dependency afterany on this job), so a link that dies
+# hard (node failure, batch script killed) still hands over; the end-of-link block then finds it
+# queued and does not resubmit. Guards against a broken run looping:
+#   * run already finished (a pre-queued successor of the final link): exit before training;
+#   * previous link made no progress (started at the same iteration as this one): run this link
+#     as the one retry, but queue no successor.
+CHAIN_LOG="$SAVE_DIR/chain_starts.log"
+if [ "$START_ITER" -ge "$TRAIN_ITERS" ]; then
+    echo "run already finished ($START_ITER / $TRAIN_ITERS): exiting without training."
+    exit 0
+fi
+PREV_START=$( [ -f "$CHAIN_LOG" ] && tail -1 "$CHAIN_LOG" | awk '{print $2}' || true )
+echo "${SLURM_JOB_ID} ${START_ITER} $(date +%FT%T)" >> "$CHAIN_LOG"
+if [ "$CHAIN" = "1" ]; then
+    if [ -n "$PREV_START" ] && [ "$PREV_START" = "$START_ITER" ]; then
+        echo "previous link made no progress (also started at $START_ITER): this link is the retry, no successor queued."
+    elif [ -n "$(other_pending | tr -d ' ')" ]; then
+        echo "successor already queued: $(other_pending)"
+    else
+        # shellcheck disable=SC2086
+        NEXT=$(sbatch --parsable --nodes="${SLURM_JOB_NUM_NODES}" --job-name="$SLURM_JOB_NAME" \
+            --dependency=afterany:"${SLURM_JOB_ID}" $CHAIN_SBATCH_ARGS "$SELF")
+        echo "queued successor: job $NEXT (afterany:${SLURM_JOB_ID})"
+    fi
+fi
+
 # `|| RC=$?` is load-bearing: `set -e` at the top of this script otherwise aborts the whole
 # batch script the moment srun returns non-zero, so RC and the chain block below were
 # unreachable on every failure path. Job 2242091 died at iteration ~1750 with a valid
@@ -190,13 +224,10 @@ if [ "$CHAIN" = "1" ] && [ "$END_ITER" -lt "$TRAIN_ITERS" ]; then
         echo "NO PROGRESS ($START_ITER -> $END_ITER): not resubmitting. Investigate before rerunning."
         exit 1
     fi
-    # Do not resubmit if a successor is already queued -- e.g. a link submitted by hand with
-    # --dependency on this job. Without this guard both would start at once, resume from the
-    # same checkpoint and write the same SAVE_DIR concurrently, corrupting the tracker.
-    # `|| true`: grep -v exits 1 when this job is the only one listed (the normal case), and under
-    # `set -euo pipefail` that silently killed the script here, so no link was ever resubmitted.
-    PENDING=$(squeue -h -u "$USER" -n "$SLURM_JOB_NAME" -o "%i" 2>/dev/null \
-        | grep -v "^${SLURM_JOB_ID}$" | tr '\n' ' ' || true)
+    # Do not resubmit if a successor is already queued (normally the one this link queued at
+    # start). Two links starting at once would resume from the same checkpoint and write the same
+    # SAVE_DIR concurrently, corrupting the tracker.
+    PENDING=$(other_pending)
     if [ -n "${PENDING// /}" ]; then
         echo "successor already queued (job(s): $PENDING): not resubmitting."
         exit 0
@@ -208,4 +239,11 @@ if [ "$CHAIN" = "1" ] && [ "$END_ITER" -lt "$TRAIN_ITERS" ]; then
     echo "chained next link: job $NEXT  ($END_ITER / $TRAIN_ITERS done)"
 else
     echo "chain complete or disabled ($END_ITER / $TRAIN_ITERS)."
+    # A successor queued at start is pointless once the run is done: cancel it rather than let it
+    # take 64 nodes only to hit the finished guard.
+    if [ "$END_ITER" -ge "$TRAIN_ITERS" ] && [ -n "$(other_pending | tr -d ' ')" ]; then
+        echo "cancelling queued successor(s): $(other_pending)"
+        # shellcheck disable=SC2046
+        scancel $(other_pending)
+    fi
 fi

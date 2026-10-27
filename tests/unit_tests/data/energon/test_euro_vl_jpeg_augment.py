@@ -460,14 +460,36 @@ def test_sft_recipe_augments_training_only(name, monkeypatch):
         assert getattr(val, attr) == getattr(train, attr), attr
 
 
+_IMAGE_PROCESSOR_ATTRS = ("min_token_limit", "in_token_limit", "patch_size", "merge_kernel_size", "pad_input")
+
+
 def test_sft_recipes_share_encoder_settings(monkeypatch):
-    """Both backbones' full SFT feed the same data treatment; only the processor differs."""
+    """Both backbones' full SFT feed the same data treatment; only the tokenizer differs.
+
+    Includes the image processor: the Qwen3 assembled HF dir carried a hand-added
+    min_token_limit that the EuroLLM dir lacked, and comparing encoder fields alone missed it.
+    """
     monkeypatch.delenv("EUROVL_JPEG_AUG_PROB", raising=False)
     eurollm, qwen3 = (_sft_recipe(n) for n in sorted(_SFT_RECIPES))
     for which in ("task_encoder", "validation_task_encoder"):
         a, b = getattr(eurollm.dataset, which), getattr(qwen3.dataset, which)
         for attr in _ENCODER_ATTRS + ("jpeg_augment",):
             assert getattr(a, attr) == getattr(b, attr), f"{which}.{attr}"
+        ia, ib = a.processor.image_processor, b.processor.image_processor
+        for attr in _IMAGE_PROCESSOR_ATTRS:
+            assert getattr(ia, attr) == getattr(ib, attr), f"{which}.image_processor.{attr}"
+
+
+@pytest.mark.parametrize("name", sorted(_SFT_RECIPES))
+def test_sft_recipe_image_token_floor(name):
+    """Small images are upscaled to the 336-patch floor in training, whatever the HF dir says."""
+    from megatron.bridge.models.euro_vl.utils import compute_moonvit_visual_tokens
+    from megatron.bridge.recipes.euro_vl.euro_vl import SFT_IMAGE_MIN_TOKEN_LIMIT
+
+    image_processor = _sft_recipe(name).dataset.task_encoder.processor.image_processor
+    assert image_processor.min_token_limit == SFT_IMAGE_MIN_TOKEN_LIMIT == 336
+    assert compute_moonvit_visual_tokens((224, 224), image_processor) == 100  # 64 without the floor
+    assert compute_moonvit_visual_tokens((640, 480), image_processor) == 414  # above the floor: unchanged
 
 
 @pytest.mark.parametrize("name", sorted(_SFT_RECIPES))

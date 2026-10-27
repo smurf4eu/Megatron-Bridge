@@ -127,8 +127,10 @@ All exported from [`src/megatron/bridge/recipes/euro_vl/euro_vl.py`](../../../sr
 
 Both full-SFT recipes build their task encoders with one shared helper (`_sft_task_encoders`):
 sqrt loss weighting, the 128-token answer-trim rule, loader pixels in the model dtype (bf16),
-train-only JPEG augmentation and a clean validation encoder. Only the backbone, tokenizer and
-processor differ.
+train-only JPEG augmentation, a clean validation encoder, and a 336-patch minimum per image
+(smaller images are upscaled; `SFT_IMAGE_MIN_TOKEN_LIMIT`). The minimum is set in the recipe, not
+read from the assembled HF dir, because the Qwen3 dir carried it in `preprocessor_config.json` and
+the EuroLLM dir did not. Only the backbone and tokenizer differ.
 
 64-node launchers, one per backbone: `scripts/slurm_qwen3_sft_full_64n.sh` and
 `scripts/slurm_eurollm_sft_full_64n.sh`. Each chains 11-hour links under the 12-hour QoS, binds

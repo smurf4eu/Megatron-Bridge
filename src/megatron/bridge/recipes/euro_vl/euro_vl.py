@@ -195,6 +195,10 @@ def _make_euro_vl_2b_provider() -> EuroVLModelProvider:
 # =============================================================================
 # EuroVL 2B SFT Configuration
 # =============================================================================
+# Minimum MoonViT patches per image in full SFT (both backbones); see _sft_task_encoders.
+SFT_IMAGE_MIN_TOKEN_LIMIT = 336
+
+
 def _sft_task_encoders(processor, seq_length: int, pixel_dtype: torch.dtype) -> tuple:
     """Training and validation task encoders for a full-SFT recipe, shared by every backbone.
 
@@ -211,8 +215,16 @@ def _sft_task_encoders(processor, seq_length: int, pixel_dtype: torch.dtype) -> 
     ``EUROVL_JPEG_AUG_PROB=0`` turns it off (e.g. an anneal arm compared with a control that ran
     without it); the encoder objects are built here, so CLI overrides cannot reach it.
 
+    Image token floor: images below ``SFT_IMAGE_MIN_TOKEN_LIMIT`` (336) patches are upscaled to it.
+    Set here so both backbones train with it, rather than inherited from whichever assembled HF dir
+    the processor was loaded from: the Qwen3 dir carried it in preprocessor_config.json (hand-added
+    2026-10-15) and the EuroLLM dir did not, so the two Quokka runs would have differed. The 2026-10-15
+    inference A/B found it +2.5 points on affected items (small OCR crops, MMStar, CountBench) with no
+    harm elsewhere. Video frames are sized by the video processor and are unaffected.
+
     Args:
-        processor: The recipe's EuroVL processor (carries the seq_length-derived video budget).
+        processor: The recipe's EuroVL processor (carries the seq_length-derived video budget). Its
+            image processor's ``min_token_limit`` is set in place.
         seq_length: Packed sequence length.
         pixel_dtype: dtype of ``pixel_values`` / ``pixel_values_videos`` handed to the model.
 
@@ -220,6 +232,14 @@ def _sft_task_encoders(processor, seq_length: int, pixel_dtype: torch.dtype) -> 
         ``(train_task_encoder, validation_task_encoder)``.
     """
     from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder, JpegAugmentConfig
+
+    image_processor = processor.image_processor
+    if not 0 < SFT_IMAGE_MIN_TOKEN_LIMIT <= image_processor.in_token_limit:
+        raise ValueError(
+            f"SFT_IMAGE_MIN_TOKEN_LIMIT={SFT_IMAGE_MIN_TOKEN_LIMIT} must be in (0, in_token_limit="
+            f"{image_processor.in_token_limit}]"
+        )
+    image_processor.min_token_limit = SFT_IMAGE_MIN_TOKEN_LIMIT
 
     jpeg_prob = float(os.environ.get("EUROVL_JPEG_AUG_PROB", "0.5"))
     common = dict(

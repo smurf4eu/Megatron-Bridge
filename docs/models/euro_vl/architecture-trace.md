@@ -297,6 +297,15 @@ worse. A grounding-only anneal is a mechanism test, not a model to ship: non-gro
 were not measured. The anneal trained with the `min_token_limit: 336` floor now in the processor
 scaffold; no testA image is below 560 patches, so it does not affect these numbers.
 
+**Image token floor in full SFT (set 2026-10-27).** That floor reached Qwen3 training only through
+the hand-edited `qwen3_euro_vl_2b_hf/preprocessor_config.json`; the EuroLLM dir had none. So the
+Qwen3 Quokka run upscaled small images (224×224: 100 tokens, not 64) while the queued EuroLLM run
+would not have. Both full-SFT recipes now set it explicitly (`SFT_IMAGE_MIN_TOKEN_LIMIT = 336` in
+`_sft_task_encoders`), and the encoder-parity test compares the image processors too. The value
+comes from the 2026-10-15 inference A/B: +2.5 points on affected items (OCRBench word crops,
+MMStar, CountBench), no harm elsewhere; a 1024 floor did nothing. Exports of these checkpoints need
+the same floor in `preprocessor_config.json` to evaluate as trained.
+
 Every RefCOCO number needs the harness fix `3544afe87` (upstream lmms-eval re-saves each RefCOCO
 image at PIL's default q75), otherwise "clean" is really q75. These numbers come from
 `vllm_check.py`, which serves the dataset's own bytes.

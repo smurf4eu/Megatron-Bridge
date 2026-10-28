@@ -110,7 +110,8 @@ rows inside its declared 151,936.
 ## Training stages
 
 1. **PA (projector alignment)** — vision encoder and language model frozen, only the connector
-   trains. Recipes: `*_pa_sft_config`.
+   trains. Recipes: `*_pa_sft_config`. Every size runs 3720 steps at global batch 1024 (10% warmup,
+   cosine over the run), the schedule both 2B PA checkpoints were trained with.
 2. **Full SFT** — all parameters train over the full instruction mixture. Recipes:
    `euro_vl_2b_sft_config`, `qwen3_euro_vl_2b_sft_config`.
 

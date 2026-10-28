@@ -194,3 +194,16 @@ def test_language_model_keeps_full_sequence_embeddings(make, monkeypatch):
     provider.provide_language_model(pre_process=True, post_process=True)
     assert provider.scatter_embedding_sequence_parallel is False
     assert seen["scatter_embedding_sequence_parallel"] is False
+
+
+@pytest.mark.parametrize(
+    "build", [lambda: _pa("2b"), lambda: _pa("9b"), lambda: _qwen3_pa("2b"), lambda: _qwen3_pa("8b")]
+)
+def test_pa_schedule_matches_the_2b_runs(build):
+    # The 2B PA checkpoints (eurollm_pa_v2, qwen3_pa_pyav_vect) were trained for 3720 steps at
+    # GBS 1024 with 10% warmup and cosine decay over the run; every size keeps that schedule.
+    cfg = build()
+    assert cfg.train.train_iters == 3720
+    assert cfg.train.global_batch_size == 1024
+    assert cfg.scheduler.lr_warmup_iters == 372
+    assert cfg.scheduler.lr_decay_iters == 3720

@@ -181,7 +181,7 @@ _EUROLLM_SIZES = {
         # ~87 GB even at 64 nodes, too little headroom for a multi-day run. Vision tower unaffected.
         recompute_modules=["core_attn", "mlp"],
         run_prefix="eurollm_9b",
-        pa_checkpoint=f"{EUROVL_RUNS}/eurollm_9b_pa/iter_0002158/",  # final iter of euro_vl_9b_pa_sft_config
+        pa_checkpoint=f"{EUROVL_RUNS}/eurollm_9b_pa/iter_0003720/",  # final iter of euro_vl_9b_pa_sft_config
     ),
 }
 
@@ -596,15 +596,15 @@ def _euro_vl_pa_config(seq_length: int, size: str) -> ConfigContainer:
 
     Hyperparameters match Nemotron's published Stage 0 (projector-alignment) config, same as
     the Qwen3 PA run: ``max_lr=2e-4``, ``global_batch_size=1024``, 10% linear warmup,
-    ``weight_decay=0.01``, cosine decay over the run. ``train_iters=2158`` is the same ~1-epoch
-    figure as the Qwen3 PA run since both consume the same ``mixture_pa.yaml`` blend at the same
-    global_batch_size.
+    ``weight_decay=0.01``, cosine decay over the run. ``train_iters=3720`` is the step count both
+    2B PA runs used (``eurollm_pa_v2`` and ``qwen3_pa_pyav_vect``); every size keeps it so the
+    projector sees the same number of samples whatever the backbone.
 
     Launch (freezing + LR/batch baked in)::
 
         uv run --no-sync python -m torch.distributed.run --nproc_per_node=4 \\
             scripts/training/run_recipe.py --recipe euro_vl_2b_pa_sft_config --step_func vlm_step \\
-            train.train_iters=2158 dataset.num_workers=8
+            dataset.num_workers=8
     """
     cfg = _build_base_sft_config(seq_length=seq_length, size=size)
 
@@ -632,7 +632,7 @@ def _euro_vl_pa_config(seq_length: int, size: str) -> ConfigContainer:
     # global_batch_size=1024 already comes from the base config's default; no override needed.
 
     # Projector-only schedule: Nemotron-matched LR/warmup/weight_decay + cosine decay over the run.
-    cfg.train.train_iters = 2158  # ~1 epoch of the blend; same figure as the Qwen3 PA run
+    cfg.train.train_iters = 3720  # the 2B PA runs' step count; shared by every size
     opt_cfg, scheduler_cfg = distributed_fused_adam_with_cosine_annealing(
         lr_warmup_iters=round(0.1 * cfg.train.train_iters),  # Nemotron: 10% linear warmup
         lr_decay_iters=cfg.train.train_iters,  # cosine completes over the actual run
@@ -702,7 +702,7 @@ _QWEN3_SIZES = {
         tp=2,
         pa_save="qwen3_8b_pa",
         pa_wandb=("qwen3-8b-pa", "qwen3_8b_pa"),
-        pa_checkpoint=f"{EUROVL_RUNS}/qwen3_8b_pa/iter_0002158/",  # final iter of qwen3_euro_vl_8b_pa_sft_config
+        pa_checkpoint=f"{EUROVL_RUNS}/qwen3_8b_pa/iter_0003720/",  # final iter of qwen3_euro_vl_8b_pa_sft_config
         sft_save="qwen3_8b_sft_full",
         sft_wandb="qwen3-8b-sft-full",
     ),
@@ -1123,8 +1123,9 @@ def _qwen3_euro_vl_pa_config(size: str) -> ConfigContainer:
     Hyperparameters match **Nemotron**'s published Stage 0 (projector-alignment) config:
     ``max_lr=2e-4``, ``global_batch_size=1024``, 10% linear warmup, ``weight_decay=0.01``,
     cosine decay over the run. ``max_lr`` sits in the validated band (Nemotron 2e-4 → in-repo
-    Qwen3-VL 3e-4 → LLaVA 1e-3). Set ``train_iters`` to ~1 epoch of the blend (read the blue
-    ``Suggested train_iters`` line the provider logs at startup) and sweep ``max_lr`` if tuning.
+    Qwen3-VL 3e-4 → LLaVA 1e-3). ``train_iters=3720`` is the step count of the 2B PA run
+    (``qwen3_pa_pyav_vect``), kept for every size. The warmup and decay are computed from it here,
+    so a CLI ``train.train_iters`` override does NOT rescale them.
     seq_length stays at 8192 (not matched to Nemotron's 16384) -- that's a real compute/memory
     change, deliberately deferred.
 
@@ -1132,7 +1133,7 @@ def _qwen3_euro_vl_pa_config(size: str) -> ConfigContainer:
 
         uv run --no-sync python -m torch.distributed.run --nproc_per_node=4 \\
             scripts/training/run_recipe.py --recipe qwen3_euro_vl_pa_sft_config --step_func vlm_step \\
-            train.train_iters=2000 dataset.num_workers=8
+            dataset.num_workers=8
     """
     spec = _QWEN3_SIZES[size]
     cfg = _build_qwen3_base_sft_config(size)
@@ -1159,7 +1160,7 @@ def _qwen3_euro_vl_pa_config(size: str) -> ConfigContainer:
     cfg.dataset.global_batch_size = 1024
 
     # Projector-only schedule: Nemotron-matched LR/warmup/weight_decay + cosine decay over the run.
-    cfg.train.train_iters = 2158  # ~1 epoch of the blend; size from the blue train_iters log
+    cfg.train.train_iters = 3720  # the 2B PA run's step count; shared by every size
     opt_cfg, scheduler_cfg = distributed_fused_adam_with_cosine_annealing(
         lr_warmup_iters=round(0.1 * cfg.train.train_iters),  # Nemotron: 10% linear warmup
         lr_decay_iters=cfg.train.train_iters,  # cosine completes over the actual run

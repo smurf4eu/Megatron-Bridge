@@ -121,6 +121,13 @@ Qwen3-8B's outside those 4 rows. Qwen3-8B is **untied** (the 1.7B is tied), so i
 `lm_head`. The assembly script called `tie_weights()`, which `EuroVLTextForCausalLM` no longer has
 (tying is structural: no `lm_head` when tied); the call is gone.
 
+**PA uses the 2B step count.** Both the 9B and the 8B PA recipes run 3720 steps at global batch
+1024, 372 warmup steps, cosine to 2e-5 over the run. That is what `eurollm_pa_v2_v128512/iter_0003720`
+recorded in its `run_config.yaml`, and what `qwen3_pa_pyav_vect` ran to. The recipes previously
+hard-coded 2158 for every size (2B included), and warmup and decay are computed from that default, so
+a CLI `train.train_iters=3720` alone would have kept a 2158-step cosine. The full SFT recipes load
+`eurollm_9b_pa/iter_0003720` and `qwen3_8b_pa/iter_0003720`.
+
 ## Supervision (loss mask)
 
 Derived from the chat-template markers, never by searching for the answer text:

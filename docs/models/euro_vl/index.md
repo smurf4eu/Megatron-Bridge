@@ -16,7 +16,9 @@ The vision tower and connector are identical across variants; only the language 
 | Variant | Language backbone | Recipe prefix | Notes |
 |---|---|---|---|
 | **EuroVL-2B** (primary) | EuroLLM-1.7B-Instruct-2512 | `euro_vl_2b_*` | Multilingual European backbone; untied embeddings |
+| **EuroVL-9B** | EuroLLM-9B-Instruct-2512v2 | `euro_vl_9b_*` | Same tokenizer and vocab as the 2B; trains at TP=2. Set up 2026-10-28, not trained yet |
 | **Qwen3EuroVL-2B** | Qwen3-1.7B | `qwen3_euro_vl_*` | Oracle arm — validates the stack against a proven M-RoPE implementation |
+| **Qwen3EuroVL-8B** | Qwen3-8B | `qwen3_euro_vl_8b_*` | 8B twin of the EuroVL-9B; untied embeddings, trains at TP=2. Set up 2026-10-28, not trained yet |
 | **GemmaEuroVL** | Tower-Plus-2B (Gemma2-2B) | `gemma_euro_vl_*` | Backbone-comparison arm |
 
 ## Architecture
@@ -54,18 +56,22 @@ barely trains). See
 
 ### Language backbones
 
-| | EuroLLM-1.7B | Qwen3-1.7B | Tower-Plus-2B |
-|---|---|---|---|
-| layers | 24 | 28 | 26 |
-| hidden size | 2048 | 2048 | 2304 |
-| FFN hidden | 5632 | 6144 | 9216 |
-| attention heads | 16 | 16 | 8 |
-| query groups (GQA) | 8 | 8 | — |
-| head dim (`kv_channels`) | 128 | 128 | — |
-| normalization | RMSNorm | RMSNorm + QK-LayerNorm | zero-centered RMSNorm |
-| activation | SwiGLU (SiLU) | SwiGLU | fast GELU |
-| `rope_theta` | 1,000,000 | 1,000,000 | — |
-| embeddings | **untied** | tied | tied |
+| | EuroLLM-1.7B | EuroLLM-9B | Qwen3-1.7B | Qwen3-8B | Tower-Plus-2B |
+|---|---|---|---|---|---|
+| layers | 24 | 42 | 28 | 36 | 26 |
+| hidden size | 2048 | 4096 | 2048 | 4096 | 2304 |
+| FFN hidden | 5632 | 12288 | 6144 | 12288 | 9216 |
+| attention heads | 16 | 32 | 16 | 32 | 8 |
+| query groups (GQA) | 8 | 8 | 8 | 8 | — |
+| head dim (`kv_channels`) | 128 | 128 | 128 | 128 | — |
+| normalization | RMSNorm | RMSNorm | RMSNorm + QK-LayerNorm | RMSNorm + QK-LayerNorm | zero-centered RMSNorm |
+| activation | SwiGLU (SiLU) | SwiGLU (SiLU) | SwiGLU | SwiGLU | fast GELU |
+| `rope_theta` | 1,000,000 | 1,000,000 | 1,000,000 | 1,000,000 | — |
+| embeddings | **untied** | **untied** | tied | **untied** | tied |
+
+The 9B and 8B projectors map 4608 → 4096 (the LLM hidden size); `eurollm_bridge.py` now sizes it from
+the backbone instead of `EuroVLConfig`'s 2048 default (`qwen3_euro_vl_bridge.py` already did).
+Qwen3-8B, unlike Qwen3-1.7B, does not tie its embeddings.
 
 Two settings are load-bearing and easy to get wrong: EuroLLM's embeddings are **untied**
 (`share_embeddings_and_output_weights=False`), and the activation is **SwiGLU/SiLU** — a
@@ -121,8 +127,12 @@ All exported from [`src/megatron/bridge/recipes/euro_vl/euro_vl.py`](../../../sr
 |---|---|---|
 | `euro_vl_2b_pa_sft_config` | projector alignment | EuroLLM-1.7B |
 | `euro_vl_2b_sft_config` | full SFT | EuroLLM-1.7B |
+| `euro_vl_9b_pa_sft_config` | projector alignment | EuroLLM-9B (TP=2) |
+| `euro_vl_9b_sft_config` | full SFT | EuroLLM-9B (TP=2) |
 | `qwen3_euro_vl_pa_sft_config` | projector alignment | Qwen3-1.7B |
 | `qwen3_euro_vl_2b_sft_config` | full SFT | Qwen3-1.7B |
+| `qwen3_euro_vl_8b_pa_sft_config` | projector alignment | Qwen3-8B (TP=2) |
+| `qwen3_euro_vl_8b_sft_config` | full SFT | Qwen3-8B (TP=2) |
 | `gemma_euro_vl_pa_sft_config` | projector alignment | Tower-Plus-2B |
 
 Both full-SFT recipes build their task encoders with one shared helper (`_sft_task_encoders`):
@@ -131,6 +141,16 @@ train-only JPEG augmentation, a clean validation encoder, and a 336-patch minimu
 (smaller images are upscaled; `SFT_IMAGE_MIN_TOKEN_LIMIT`). The minimum is set in the recipe, not
 read from the assembled HF dir, because the Qwen3 dir carried it in `preprocessor_config.json` and
 the EuroLLM dir did not. Only the backbone and tokenizer differ.
+
+The EuroLLM 2B and 9B recipes share one implementation, and so do the Qwen3 2B and 8B ones;
+`_EUROLLM_SIZES` and `_QWEN3_SIZES` hold what differs per size (decoder dims, assembled HF and Megatron dirs, tensor parallelism, run-directory prefix, and the
+PA checkpoint full SFT starts from; the 2B entries keep their existing run names). The 9B and 8B run at TP=2 with sequence parallelism: a ~9B EuroVL at
+8K does not fit at TP=1 on any node count (bf16 params + fp32 grads alone are ~58 GB per GPU).
+They also need **at least 4 nodes**: the Adam state is split across model copies, so 1 node (2 copies at
+TP=2) runs out of memory while 4 nodes peak at ~88-93 GB of 95. EuroVL-9B therefore also recomputes
+attention + MLP (`recompute_modules` in `_EUROLLM_SIZES`: -12 GB, ~10% slower); Qwen3-8B and the 2B
+do not. Results of the 2026-10-28 TP stress test are in
+[architecture-trace.md](architecture-trace.md#tensor-parallelism-for-the-9b--8b-stress-tested-2026-10-28).
 
 64-node launchers, one per backbone: `scripts/slurm_qwen3_sft_full_64n.sh` and
 `scripts/slurm_eurollm_sft_full_64n.sh`. Each chains 11-hour links under the 12-hour QoS, binds

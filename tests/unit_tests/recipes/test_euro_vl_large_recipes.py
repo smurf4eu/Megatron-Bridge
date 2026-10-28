@@ -1,0 +1,196 @@
+"""Larger EuroVL recipes (EuroLLM-9B and Qwen3-8B backbones) and the 2B recipes they share code with."""
+
+import json
+import os
+
+import pytest
+
+
+recipes = pytest.importorskip("megatron.bridge.recipes.euro_vl.euro_vl")
+
+
+def test_9b_provider_dims():
+    p = recipes._make_euro_vl_2b_provider(**recipes._EUROLLM_9B_ARCH)
+    assert (p.num_layers, p.hidden_size, p.ffn_hidden_size) == (42, 4096, 12288)
+    assert (p.num_attention_heads, p.num_query_groups, p.kv_channels) == (32, 8, 128)
+    assert p.projector_output_dim == p.hidden_size
+    # Unchanged from the 1.7B: same tokenizer, RoPE base and untied embeddings.
+    assert (p.vocab_size, p.padded_vocab_size) == (128015, 128512)
+    assert p.rotary_base == 1000000
+    assert p.share_embeddings_and_output_weights is False
+
+
+def test_2b_provider_unchanged_by_overrides():
+    p = recipes._make_euro_vl_2b_provider()
+    assert (p.num_layers, p.hidden_size, p.ffn_hidden_size, p.projector_output_dim) == (24, 2048, 5632, 2048)
+
+
+def test_9b_arch_matches_hf_config():
+    """The recipe's 9B dims are the downloaded base model's, not typed in independently."""
+    path = f"{recipes._SCRATCH}/hf_models/EuroLLM-9B-Instruct-2512v2/config.json"
+    if not os.path.isfile(path):
+        pytest.skip("EuroLLM-9B-Instruct-2512v2 not downloaded (cluster only)")
+    hf = json.load(open(path))
+    arch = recipes._EUROLLM_9B_ARCH
+    assert arch["num_layers"] == hf["num_hidden_layers"]
+    assert arch["hidden_size"] == hf["hidden_size"] == arch["projector_output_dim"]
+    assert arch["ffn_hidden_size"] == hf["intermediate_size"]
+    assert arch["num_attention_heads"] == hf["num_attention_heads"]
+    assert arch["num_query_groups"] == hf["num_key_value_heads"]
+    assert hf["head_dim"] == 128 and hf["rope_parameters"]["rope_theta"] == 1000000
+    assert hf["vocab_size"] == 128000 and hf["tie_word_embeddings"] is False
+
+
+def _pa(size):
+    if not os.path.isdir(recipes._EUROLLM_SIZES[size]["hf"]):
+        pytest.skip(f"{size} assembled HF dir missing (cluster only)")
+    return getattr(recipes, f"euro_vl_{size}_pa_sft_config")()
+
+
+def test_9b_pa_config():
+    cfg = _pa("9b")
+    assert cfg.model.tensor_model_parallel_size == 2 and cfg.model.sequence_parallel is True
+    assert cfg.model.hidden_size == 4096
+    # Only the EuroLLM-9B recomputes (attention + MLP), for memory headroom at TP=2.
+    assert cfg.model.recompute_granularity == "selective"
+    assert cfg.model.recompute_modules == ["core_attn", "mlp"]
+    assert cfg.model.freeze_language_model and cfg.model.freeze_vision_model
+    assert not cfg.model.freeze_vision_projection
+    assert cfg.checkpoint.pretrained_checkpoint == recipes.EUROVL_9B_MCORE
+    assert cfg.tokenizer.tokenizer_model == recipes.EUROVL_9B_HF
+    assert cfg.checkpoint.save == f"{recipes.EUROVL_RUNS}/eurollm_9b_pa"
+    assert cfg.logger.wandb_exp_name == "eurollm-9b-pa"
+    # Its last checkpoint is what the 9B full SFT starts from.
+    assert recipes._EUROLLM_SIZES["9b"]["pa_checkpoint"].rstrip("/").endswith(f"iter_{cfg.train.train_iters:07d}")
+
+
+def test_2b_pa_config_keeps_its_names_and_parallelism():
+    cfg = _pa("2b")
+    assert cfg.model.tensor_model_parallel_size == 1 and cfg.model.sequence_parallel is False
+    assert cfg.checkpoint.pretrained_checkpoint == recipes.EUROVL_MCORE
+    assert cfg.model.recompute_granularity is None
+    assert cfg.checkpoint.save == f"{recipes.EUROVL_RUNS}/eurollm_pa"
+    assert cfg.logger.wandb_exp_name == "eurollm-pa"
+
+
+def test_9b_sft_requires_9b_pa_checkpoint():
+    if os.path.exists(recipes._EUROLLM_SIZES["9b"]["pa_checkpoint"]):
+        pytest.skip("9B PA checkpoint exists")
+    if not os.path.isdir(recipes.EUROVL_9B_HF):
+        pytest.skip("9B assembled HF dir missing (cluster only)")
+    with pytest.raises(FileNotFoundError, match="euro_vl_9b_pa_sft_config"):
+        recipes.euro_vl_9b_sft_config()
+
+
+# --- Qwen3EuroVL-8B (Qwen/Qwen3-8B backbone) ---
+
+
+def test_qwen3_8b_provider_dims():
+    p = recipes._make_qwen3_euro_vl_provider(**recipes._QWEN3_8B_ARCH)
+    assert (p.num_layers, p.hidden_size, p.ffn_hidden_size) == (36, 4096, 12288)
+    assert (p.num_attention_heads, p.num_query_groups, p.kv_channels) == (32, 8, 128)
+    assert p.projector_output_dim == p.hidden_size
+    assert p.share_embeddings_and_output_weights is False  # the 1.7B is tied, the 8B is not
+    assert p.vocab_size == 151936 and p.qk_layernorm is True
+
+
+def test_qwen3_2b_provider_unchanged_by_overrides():
+    p = recipes._make_qwen3_euro_vl_provider()
+    assert (p.num_layers, p.hidden_size, p.projector_output_dim) == (28, 2048, 2048)
+    assert p.share_embeddings_and_output_weights is True
+
+
+def test_qwen3_8b_arch_matches_hf_config():
+    path = f"{recipes._SCRATCH}/hf_models/Qwen3-8B/config.json"
+    if not os.path.isfile(path):
+        pytest.skip("Qwen3-8B not downloaded (cluster only)")
+    hf = json.load(open(path))
+    arch = recipes._QWEN3_8B_ARCH
+    assert arch["num_layers"] == hf["num_hidden_layers"]
+    assert arch["hidden_size"] == hf["hidden_size"] == arch["projector_output_dim"]
+    assert arch["ffn_hidden_size"] == hf["intermediate_size"]
+    assert arch["num_attention_heads"] == hf["num_attention_heads"]
+    assert arch["num_query_groups"] == hf["num_key_value_heads"]
+    assert arch["share_embeddings_and_output_weights"] == hf["tie_word_embeddings"]
+    assert hf["head_dim"] == 128 and hf["rope_theta"] == 1000000 and hf["rms_norm_eps"] == 1e-6
+    assert hf["vocab_size"] == 151936
+
+
+def _qwen3_pa(size):
+    if not os.path.isdir(recipes._QWEN3_SIZES[size]["hf"]):
+        pytest.skip(f"Qwen3 {size} assembled HF dir missing (cluster only)")
+    fn = "qwen3_euro_vl_pa_sft_config" if size == "2b" else f"qwen3_euro_vl_{size}_pa_sft_config"
+    return getattr(recipes, fn)()
+
+
+def test_qwen3_8b_pa_config():
+    cfg = _qwen3_pa("8b")
+    assert cfg.model.tensor_model_parallel_size == 2 and cfg.model.sequence_parallel is True
+    assert cfg.model.hidden_size == 4096 and cfg.model.share_embeddings_and_output_weights is False
+    assert cfg.model.recompute_granularity is None  # the 8B has the headroom; see _QWEN3_SIZES
+    assert cfg.model.freeze_language_model and cfg.model.freeze_vision_model
+    assert cfg.checkpoint.pretrained_checkpoint == recipes.QWEN3_8B_EUROVL_MCORE
+    assert cfg.tokenizer.tokenizer_model == recipes.QWEN3_8B_EUROVL_HF
+    assert cfg.checkpoint.save == f"{recipes.EUROVL_RUNS}/qwen3_8b_pa"
+    assert cfg.logger.wandb_exp_name == "qwen3-8b-pa"
+    assert recipes._QWEN3_SIZES["8b"]["pa_checkpoint"].rstrip("/").endswith(f"iter_{cfg.train.train_iters:07d}")
+
+
+def test_qwen3_2b_pa_config_keeps_its_names_and_parallelism():
+    cfg = _qwen3_pa("2b")
+    assert cfg.model.tensor_model_parallel_size == 1 and cfg.model.sequence_parallel is False
+    assert cfg.checkpoint.pretrained_checkpoint == recipes.QWEN3_EUROVL_MCORE
+    assert cfg.checkpoint.save == f"{recipes.EUROVL_RUNS}/qwen3_pa_pyav_vect"
+    assert cfg.logger.wandb_exp_name == "qwen3-pa"
+    assert cfg.logger.wandb_save_dir == f"{recipes.EUROVL_RUNS}/qwen3_pa/wandb"
+
+
+def test_qwen3_2b_sft_config_keeps_its_names():
+    if not os.path.exists(recipes._QWEN3_SIZES["2b"]["pa_checkpoint"]):
+        pytest.skip("Qwen3 2B PA checkpoint missing (cluster only)")
+    cfg = recipes.qwen3_euro_vl_2b_sft_config()
+    assert cfg.checkpoint.pretrained_checkpoint == recipes._QWEN3_SIZES["2b"]["pa_checkpoint"]
+    assert cfg.checkpoint.save == f"{recipes.EUROVL_RUNS}/qwen3_sft_full"
+    assert cfg.logger.wandb_exp_name == "qwen3-sft-full"
+    assert cfg.model.tensor_model_parallel_size == 1
+
+
+def test_qwen3_8b_sft_requires_8b_pa_checkpoint():
+    if os.path.exists(recipes._QWEN3_SIZES["8b"]["pa_checkpoint"]):
+        pytest.skip("8B PA checkpoint exists")
+    if not os.path.isdir(recipes.QWEN3_8B_EUROVL_HF):
+        pytest.skip("Qwen3 8B assembled HF dir missing (cluster only)")
+    with pytest.raises(FileNotFoundError, match="qwen3_euro_vl_8b_pa_sft_config"):
+        recipes.qwen3_euro_vl_8b_sft_config()
+
+
+# --- Sequence parallelism: the embedding must not scatter before the vision features go in ---
+
+
+@pytest.mark.parametrize("make", ["_make_euro_vl_2b_provider", "_make_qwen3_euro_vl_provider"])
+def test_language_model_keeps_full_sequence_embeddings(make, monkeypatch):
+    """EuroVL writes image/video features into the FULL-length embeddings, then scatters to the
+    sequence-parallel region itself. Qwen3VLGPTModel defaults scatter_embedding_sequence_parallel to
+    True, which at TP=2 + sequence_parallel crashed the first step (a [1, 8192, 1] image mask against
+    [1, 4096, 4096] embeddings), so the provider's False must reach the model."""
+    from megatron.core.models.gpt import experimental_attention_variant_module_specs as specs
+
+    from megatron.bridge.models.euro_vl import euro_vl_provider
+    from megatron.bridge.models.qwen_vl import qwen35_vl_provider
+    from megatron.bridge.models.qwen_vl.modelling_qwen3_vl import text_model
+
+    seen = {}
+
+    def fake_model(**kwargs):
+        seen.update(kwargs)
+        return object()
+
+    # Only the constructor arguments matter here; skip everything that needs process groups.
+    monkeypatch.setattr(text_model, "Qwen3VLGPTModel", fake_model)
+    monkeypatch.setattr(specs, "get_transformer_block_with_experimental_attention_variant_spec", lambda *a, **k: None)
+    monkeypatch.setattr(qwen35_vl_provider, "_patch_standard_attention_specs", lambda *a, **k: None)
+    monkeypatch.setattr(euro_vl_provider, "_resolve_padded_vocab_size", lambda provider: provider.vocab_size)
+    provider = getattr(recipes, make)()
+    provider.provide_language_model(pre_process=True, post_process=True)
+    assert provider.scatter_embedding_sequence_parallel is False
+    assert seen["scatter_embedding_sequence_parallel"] is False

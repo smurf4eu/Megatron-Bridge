@@ -122,7 +122,10 @@ def assemble(eurollm_path: str, moonvit_path: str, output_path: str) -> None:
     base_vocab = text_config.vocab_size  # 128000
     text_config.vocab_size = base_vocab + _NUM_VISION_TOKENS  # 128005
     vision_config = MoonViTConfig.from_pretrained(moonvit_path)
-    config = EuroVLConfig(text_config=text_config, vision_config=vision_config)
+    # The projector maps into the LLM's hidden size; EuroVLConfig's default (2048) is 1.7B-only.
+    config = EuroVLConfig(
+        text_config=text_config, vision_config=vision_config, projector_output_dim=text_config.hidden_size
+    )
 
     # 2. Instantiate the model (projector randomly initialised).
     print("🏗️  Instantiating EuroVLForConditionalGeneration ...")

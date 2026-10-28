@@ -195,6 +195,10 @@ def _build_mrope_gpt_model(
         rotary_percent=provider.rotary_percent,
         rotary_base=provider.rotary_base,
         share_embeddings_and_output_weights=provider.share_embeddings_and_output_weights,
+        # The model scatters to the sequence-parallel region itself, after the vision features are
+        # written into the full-length embeddings. Qwen3VLGPTModel defaults this to True, which
+        # under sequence parallelism hands the vision scatter a 1/TP-length sequence.
+        scatter_embedding_sequence_parallel=provider.scatter_embedding_sequence_parallel,
         pg_collection=provider._pg_collection,
         vp_stage=vp_stage,
     )

@@ -15,8 +15,12 @@
 from megatron.bridge.recipes.euro_vl.euro_vl import (
     euro_vl_2b_pa_sft_config,
     euro_vl_2b_sft_config,
+    euro_vl_9b_pa_sft_config,
+    euro_vl_9b_sft_config,
     gemma_euro_vl_pa_sft_config,
     qwen3_euro_vl_2b_sft_config,
+    qwen3_euro_vl_8b_pa_sft_config,
+    qwen3_euro_vl_8b_sft_config,
     qwen3_euro_vl_pa_sft_config,
 )
 
@@ -24,7 +28,11 @@ from megatron.bridge.recipes.euro_vl.euro_vl import (
 __all__ = [
     "euro_vl_2b_pa_sft_config",
     "euro_vl_2b_sft_config",
+    "euro_vl_9b_pa_sft_config",
+    "euro_vl_9b_sft_config",
     "gemma_euro_vl_pa_sft_config",
     "qwen3_euro_vl_2b_sft_config",
+    "qwen3_euro_vl_8b_pa_sft_config",
+    "qwen3_euro_vl_8b_sft_config",
     "qwen3_euro_vl_pa_sft_config",
 ]

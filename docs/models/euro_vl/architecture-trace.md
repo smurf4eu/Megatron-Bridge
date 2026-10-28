@@ -93,6 +93,34 @@ tokens a non-zero start in training, the Megatron checkpoint rows must be patche
 For reference, embedding row norms: real tokens median 1.61 (1% quantile 1.19), existing vision
 specials 0.138, mean-of-sub-pieces init 0.78-0.82.
 
+### EuroVL-9B (set up 2026-10-28)
+
+Built in the same order, but with the markers added **before** the Megatron import:
+`eurollm_bridge.py` (EuroLLM-9B-Instruct-2512v2 + MoonViT) → `euro_vl_9b_2512v2_pre_grounding_hf`
+→ `sanity_check/build_grounding_tokenizer.py` → `euro_vl_9b_2512v2_hf` → import →
+`megatron_models/euro_vl_9b_2512v2_v128512`. So, unlike the 2B, the 9B's marker rows 128005-128014
+carry the mean-of-sub-pieces init into training. Checked on the assembled dir: all 381 LLM tensors
+equal the base model's bit for bit (embedding and output rows 0-127999 included), the projector is
+4608 → 4096, and text tokenizes exactly as with the base 9B tokenizer.
+
+**Role headers tokenize differently from the 2B.** The 9B's `tokenizer_config.json` has no `legacy`
+key, so transformers builds the pre-tokenizer with `prepend_scheme="first"`: after `<|im_start|>`,
+`assistant` is `ass`+`istant` and `<|im_end|>\n` has no `▁` piece, where the 1.7B gives
+`▁assistant` and `▁` `\n`. This is what the 9B was trained on: scoring one chat both ways with the
+base 9B gives total log-prob −266.6 for this split vs −323.5 for the 1.7B split, and each extra `▁`
+costs 4-8 nats. The assembled tokenizer keeps the 9B's behaviour. The loss mask needs no change: it
+tokenizes `<|im_start|>assistant\n` with the run's own tokenizer, so it finds the 9B's header.
+
+### Qwen3EuroVL-8B (set up 2026-10-28)
+
+`qwen3_euro_vl_bridge.py` (Qwen3-8B + MoonViT) → `build_grounding_tokenizer.py` →
+`hf_models/qwen3_euro_vl_8b_hf` → import → `megatron_models/qwen3_euro_vl_8b`. The point/temporal
+markers land on the same ids as the 2B (151669-151672, inside the declared 151936, no resize), and
+text and the chat template tokenize exactly as with the 2B's tokenizer. All 399 LLM tensors equal
+Qwen3-8B's outside those 4 rows. Qwen3-8B is **untied** (the 1.7B is tied), so it has its own
+`lm_head`. The assembly script called `tie_weights()`, which `EuroVLTextForCausalLM` no longer has
+(tying is structural: no `lm_head` when tied); the call is gone.
+
 ## Supervision (loss mask)
 
 Derived from the chat-template markers, never by searching for the answer text:
@@ -135,6 +163,51 @@ The counter is nonetheless biased **optimistic**, for three separate reasons:
 quadratic ViT attention term on multi-image and video packs; the LLM attention term uses the
 padded 8192 length while THD packing makes attention block-diagonal over `cu_seqlens`; and
 `vlm_step.py:452` bills the pad tokens as real work. Treat reported TFLOP/s as an upper bound.
+
+### Tensor parallelism for the 9B / 8B (stress-tested 2026-10-28)
+
+The first EuroVL training at TP>1 crashed on step 1: with sequence parallelism the image/video
+scatter got a `[1, 8192, 1]` mask against `[1, 4096, 4096]` embeddings.
+`EuroVLModelProvider.scatter_embedding_sequence_parallel = False` was declared but never passed to
+`Qwen3VLGPTModel`, whose default is True, so the embedding layer split the sequence across TP ranks
+before the vision features were written in. Every EuroVL backbone had it, the 2B included; earlier
+TP checks ran without sequence parallelism. `_build_mrope_gpt_model` now passes the field through
+(regression test in `tests/unit_tests/recipes/test_euro_vl_large_recipes.py`).
+
+**Correctness.** One image + 8-frame video prompt (~7,400 tokens), Megatron at TP=1/2/4 against the
+HF model on the same weights, every position compared:
+
+| | TP=1 | TP=2 | TP=4 |
+|---|---|---|---|
+| EuroLLM-9B: mean cosine / argmax agree / NLL (HF 14.429) | 0.99998 / 95.7% / 14.418 | 0.99998 / 96.3% / 14.427 | 0.99998 / 95.9% / 14.436 |
+| Qwen3-8B: mean cosine / argmax agree / NLL (HF 14.630) | 0.99988 / 99.0% / 14.628 | 0.99987 / 99.1% / 14.628 | 0.99986 / 99.1% / 14.628 |
+
+TP adds no error beyond TP=1's bf16 kernel distance from HF. (The NLL is high because the projector
+is still random; the EuroLLM path's ~4% argmax disagreement with HF is present at TP=1 too.)
+
+**Memory.** Not one node: at TP=2 on 4 GPUs (2 model copies) each GPU holds half the weights and fp32
+grads (~29 GB) plus a quarter of the Adam state (~29 GB), and step 2 ran out of memory. Weights and
+grads split only by TP; the optimizer state also splits across copies, so memory falls with node
+count. At 4 nodes (8 copies), 8K packs, no recompute, peak allocated after 2 steps: EuroLLM-9B
+93.5 GB of 95 (video+multi-image blend 90.7), Qwen3-8B 87.7. At 64 nodes the optimizer share drops
+another ~6.6 GB (9B ~87 GB). Selective recompute of attention + MLP took the 9B to 78.4 GB for ~10%
+step time, so `euro_vl_9b_*` recompute (`_EUROLLM_SIZES`); the 8B and the 2B do not.
+
+**Throughput** at 4 nodes, TP=2, GBS 64 (8 micro-batches per copy, as at 64 nodes with GBS 1024):
+EuroLLM-9B ~10.5 s/step, ~270 MODEL_TFLOP/s/GPU (no recompute; ~10% slower with it); Qwen3-8B
+~9.3 s/step, ~285. If step time holds to 64 nodes, one Quokka epoch (24,546 steps) is ~3.0 days for
+the 9B without recompute (~3.3 with) and ~2.6 days for the 8B.
+
+**Training curves, EuroLLM-9B** (4-node TP=2 vs 8-node TP=4: same 8 copies, same data, 10 steps). Loss
+step 1 3.3753 vs 3.3746, step 8 3.233 vs 3.249, step 10 2.399 vs 2.437. Two TP=2 reruns of the same
+steps differ by about as much (step 8: 3.233 / 3.238; step-3 grad norm 151 / 167 / 138 across three
+TP=2 runs, 179 at TP=4), so TP=4 sits within run-to-run noise. Recompute does not change the math:
+steps 1-2 are bit-identical with and without it. TP=4 is faster per step (~8.1 s) but uses twice the
+GPUs per copy; per GPU-hour TP=2 is ~1.6x cheaper.
+
+**Checkpoints.** A TP=2 training checkpoint (131 GB at 4 nodes: weights + Adam state in 16 shards)
+exports to HF, and the export's logits match the Megatron TP=2 forward as closely as the
+untrained model's did (mean cosine 0.99995, NLL 15.2465 vs 15.2447).
 
 ## Data loader: the energon worker-split bug (found 2026-10-03)
 

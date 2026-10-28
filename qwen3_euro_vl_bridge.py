@@ -150,7 +150,8 @@ def assemble(qwen3_path: str, moonvit_path: str, output_path: str) -> None:
     assert not unexpected, f"Unexpected Qwen3 keys: {unexpected[:5]}"
     allowed_missing = {"lm_head.weight"} if text_config.tie_word_embeddings else set()
     assert set(missing) <= allowed_missing, f"Missing Qwen3 keys: {missing[:5]}"
-    model.language_model.tie_weights()
+    # No tie_weights(): EuroVLTextForCausalLM builds no lm_head when tied and reads logits from
+    # embed_tokens, so tying needs no step here (and an untied backbone like Qwen3-8B loads its own).
 
     # 4. Load MoonViT pretrained weights into vision_tower.*.
     print("⬇️  Loading MoonViT weights into vision_tower.* ...")

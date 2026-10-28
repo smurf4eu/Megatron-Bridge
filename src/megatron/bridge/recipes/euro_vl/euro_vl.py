@@ -131,20 +131,71 @@ QWEN3_EUROVL_HF = f"{_SCRATCH}/hf_models/qwen3_euro_vl_2b_hf"
 # loader only recognizes Megatron checkpoints for pretrained_checkpoint — pointing it at the
 # raw HF dir silently loads nothing (checkpoint_exists() is False -> random init).
 QWEN3_EUROVL_MCORE = f"{_SCRATCH}/megatron_models/qwen3_euro_vl_2b"
+# Qwen3EuroVL-8B: Qwen/Qwen3-8B + MoonViT, assembled the same way (qwen3_euro_vl_bridge.py, then
+# sanity_check/build_grounding_tokenizer.py). Same 151936 vocab and vision/grounding token ids.
+QWEN3_8B_EUROVL_HF = f"{_SCRATCH}/hf_models/qwen3_euro_vl_8b_hf"
+QWEN3_8B_EUROVL_MCORE = f"{_SCRATCH}/megatron_models/qwen3_euro_vl_8b"
 # Common scratch prefix for all EuroVL TRAINING outputs (checkpoints + tb logs), one per-recipe
 # subdir. Kept OFF $HOME (the default nemo_experiments/ dir lands in the HOME-bind-mounted cwd
 # and can blow HOME quota) and separate from megatron_models/ (which holds converted weights).
 EUROVL_RUNS = f"{_SCRATCH}/euro_vl_runs"
 
+# EuroVL-9B: EuroLLM-9B-Instruct-2512v2 + MoonViT-SO-400M, assembled like the 2B (eurollm_bridge.py,
+# then sanity_check/build_grounding_tokenizer.py). Same 128000-token base vocabulary as the 1.7B, so
+# the same 128015 ids and the same pinned 128512 padded vocab.
+EUROVL_9B_HF = f"{_SCRATCH}/hf_models/euro_vl_9b_2512v2_hf"
+EUROVL_9B_MCORE = f"{_SCRATCH}/megatron_models/euro_vl_9b_2512v2_v128512"
+# EuroLLM-9B-Instruct-2512v2's decoder (its config.json). head_dim (128), rope_theta (1e6), SwiGLU,
+# RMSNorm eps and untied embeddings are the 1.7B's, so mrope_section=[24,20,20] still fits.
+_EUROLLM_9B_ARCH = dict(
+    num_layers=42,
+    hidden_size=4096,
+    ffn_hidden_size=12288,
+    num_attention_heads=32,
+    num_query_groups=8,
+    projector_output_dim=4096,
+)
 
-def _make_euro_vl_2b_provider() -> EuroVLModelProvider:
+# Per-size settings of the EuroLLM-backbone recipes. The 9B runs at TP=2: a ~9B EuroVL at 8K does
+# not fit with DDP at TP=1 on any node count (params + fp32 grads alone are ~58 GB per GPU).
+_EUROLLM_SIZES = {
+    "2b": dict(
+        arch={},
+        hf=EUROVL_HF,
+        mcore=EUROVL_MCORE,
+        tp=1,
+        recompute_modules=None,
+        run_prefix="eurollm",
+        # `_v128512` holds the vocab-padded copy of the PA run (sanity_check/pad_vocab_checkpoint.py):
+        # the model is now built with a padded vocabulary, so the original 128005-row checkpoint no
+        # longer matches. Weights are otherwise byte-identical to eurollm_pa_v2/iter_0003720.
+        pa_checkpoint=f"{EUROVL_RUNS}/eurollm_pa_v2_v128512/iter_0003720/",
+    ),
+    "9b": dict(
+        arch=_EUROLLM_9B_ARCH,
+        hf=EUROVL_9B_HF,
+        mcore=EUROVL_9B_MCORE,
+        tp=2,
+        # Selective recompute of attention + MLP in every decoder layer. Measured 2026-10-28 at 4 nodes,
+        # TP=2, 8K packs: peak 90.7 -> 78.4 GB of 95 for ~10% more step time. Without it the 9B peaks
+        # ~87 GB even at 64 nodes, too little headroom for a multi-day run. Vision tower unaffected.
+        recompute_modules=["core_attn", "mlp"],
+        run_prefix="eurollm_9b",
+        pa_checkpoint=f"{EUROVL_RUNS}/eurollm_9b_pa/iter_0002158/",  # final iter of euro_vl_9b_pa_sft_config
+    ),
+}
+
+
+def _make_euro_vl_2b_provider(**arch_overrides) -> EuroVLModelProvider:
     """Build EuroVLModelProvider: EuroLLM-1.7B-Instruct-2512 + MoonViT-SO-400M, M-RoPE.
 
     M-RoPE (interleaved t/h/w position ids) is :class:`EuroVLModelProvider`'s default as of
     2026-09 -- ``position_embedding_type``/``apply_rope_fusion``/``mrope_section``/
     ``qk_layernorm`` all come from the provider's own defaults and are not overridden here.
+
+    ``arch_overrides`` replace the 1.7B decoder dims for another EuroLLM size (``_EUROLLM_9B_ARCH``).
     """
-    return EuroVLModelProvider(
+    kwargs = dict(
         # EuroLLM-1.7B architecture
         num_layers=24,
         hidden_size=2048,
@@ -190,6 +241,8 @@ def _make_euro_vl_2b_provider() -> EuroVLModelProvider:
         projector_output_dim=2048,
         use_bidirectional_image_attention=False,
     )
+    kwargs.update(arch_overrides)
+    return EuroVLModelProvider(**kwargs)
 
 
 # =============================================================================
@@ -256,7 +309,7 @@ def _sft_task_encoders(processor, seq_length: int, pixel_dtype: torch.dtype) -> 
     return train, EuroVLTaskEncoder(**common)
 
 
-def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
+def _build_base_sft_config(seq_length: int = 8192, size: str = "2b") -> ConfigContainer:
     """Shared builder for :func:`euro_vl_2b_sft_config` and :func:`euro_vl_2b_pa_sft_config`.
 
     ``seq_length`` must be chosen here, not by a CLI override afterwards: the processor (whose
@@ -269,20 +322,26 @@ def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
     is the stage that produces one, so it must not depend on one existing yet -- it cannot call
     :func:`euro_vl_2b_sft_config` as its base the way the Qwen3 PA config calls its own SFT
     config, since that would make PA require a PA checkpoint to run).
+
+    ``size`` picks the EuroLLM backbone from ``_EUROLLM_SIZES`` ("2b" or "9b").
     """
     from megatron.bridge.data.energon.euro_vl_energon_provider import EuroVLEnergonProvider
     from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder
 
+    spec = _EUROLLM_SIZES[size]
     cfg = _sft_common_vlm()
 
     # Model configuration
-    cfg.model = _make_euro_vl_2b_provider()
+    cfg.model = _make_euro_vl_2b_provider(**spec["arch"])
 
     # Parallel settings
-    cfg.model.tensor_model_parallel_size = 1
+    cfg.model.tensor_model_parallel_size = spec["tp"]
     cfg.model.pipeline_model_parallel_size = 1
     cfg.model.context_parallel_size = 1
-    cfg.model.sequence_parallel = False
+    cfg.model.sequence_parallel = spec["tp"] > 1
+    if spec["recompute_modules"]:
+        cfg.model.recompute_granularity = "selective"
+        cfg.model.recompute_modules = list(spec["recompute_modules"])
 
     # VLM-specific settings
     cfg.model.freeze_language_model = False
@@ -336,7 +395,7 @@ def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # Real Megatron-Energon data path. The processor loads the tokenizer (vision tokens +
     # chat template) and MoonViT image-processor config from the single assembled HF
     # checkpoint dir.
-    processor = EuroVLProcessor.from_pretrained(EUROVL_HF, seq_length=cfg.model.seq_length)
+    processor = EuroVLProcessor.from_pretrained(spec["hf"], seq_length=cfg.model.seq_length)
     task_encoder = EuroVLTaskEncoder(
         processor=processor,
         seq_length=cfg.model.seq_length,
@@ -372,7 +431,7 @@ def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # Load the assembled EuroVL weights (EuroLLM + MoonViT; projector random). MUST be the
     # Megatron-converted dir, NOT the HF dir (the loader silently skips a raw HF checkpoint
     # -> random init -> loss ~ ln(vocab)). Callers may override this.
-    cfg.checkpoint.pretrained_checkpoint = EUROVL_MCORE
+    cfg.checkpoint.pretrained_checkpoint = spec["mcore"]
 
     # Same override the Qwen3/Gemma arms use (missing here previously -- confirmed the eurollm_pa
     # checkpoints' bundled iter_*/tokenizer dirs were all empty as a result): without
@@ -381,7 +440,7 @@ def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # Inference/eval can then load the tokenizer from the checkpoint itself.
     cfg.checkpoint.save_tokenizer_assets = True
     cfg.tokenizer.tokenizer_type = "HuggingFaceTokenizer"
-    cfg.tokenizer.tokenizer_model = EUROVL_HF
+    cfg.tokenizer.tokenizer_model = spec["hf"]
 
     # DDP settings
     cfg.ddp.overlap_grad_reduce = False
@@ -403,7 +462,20 @@ def _build_base_sft_config(seq_length: int = 8192) -> ConfigContainer:
 
 
 def euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
-    """SFT config for EuroVL-2B (EuroLLM-1.7B-Instruct-2512 + MoonViT-SO-400M, M-RoPE) —
+    """Full-SFT config for EuroVL-2B (EuroLLM-1.7B-Instruct-2512); see :func:`_euro_vl_sft_config`."""
+    return _euro_vl_sft_config(seq_length, size="2b")
+
+
+def euro_vl_9b_sft_config(seq_length: int = 8192) -> ConfigContainer:
+    """Full-SFT config for EuroVL-9B (EuroLLM-9B-Instruct-2512v2, TP=2); see :func:`_euro_vl_sft_config`.
+
+    Requires the 9B PA run (:func:`euro_vl_9b_pa_sft_config`) to have finished.
+    """
+    return _euro_vl_sft_config(seq_length, size="9b")
+
+
+def _euro_vl_sft_config(seq_length: int, size: str) -> ConfigContainer:
+    """SFT config for EuroVL (EuroLLM-Instruct + MoonViT-SO-400M, M-RoPE) —
     all modules trainable, over a real Megatron-Energon (Crude) weighted blend.
 
     **Requires a PA checkpoint to already exist** (see :func:`euro_vl_2b_pa_sft_config`):
@@ -443,20 +515,16 @@ def euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     Energon imports are local so the other EuroVL recipes do not require
     ``megatron-energon`` to be installed.
     """
-    cfg = _build_base_sft_config(seq_length=seq_length)
+    spec = _EUROLLM_SIZES[size]
+    cfg = _build_base_sft_config(seq_length=seq_length, size=size)
 
     # Requires a PA checkpoint to already exist -- this stage continues from the projector PA
     # trained, not a random-init one. Raises rather than silently falling back to the
     # random-projector base checkpoint, which would make PA-vs-no-PA comparisons meaningless.
-    # `_v128512` holds the vocab-padded copy of the PA run (sanity_check/pad_vocab_checkpoint.py):
-    # the model is now built with a padded vocabulary, so the original 128005-row checkpoint no
-    # longer matches. Weights are otherwise byte-identical to eurollm_pa_v2/iter_0003720.
-    pa_run_dir = f"{EUROVL_RUNS}/eurollm_pa_v2_v128512"
-    pa_checkpoint = f"{pa_run_dir}/iter_0003720/"
+    pa_checkpoint = spec["pa_checkpoint"]
     if not os.path.exists(pa_checkpoint):
         raise FileNotFoundError(
-            f"No PA checkpoint found under {pa_run_dir!r} (expected iter_* subdirs). "
-            "Run euro_vl_2b_pa_sft_config first."
+            f"No PA checkpoint found at {pa_checkpoint!r}. Run euro_vl_{size}_pa_sft_config first."
         )
     cfg.checkpoint.pretrained_checkpoint = pa_checkpoint
     logger.info("Continuing from PA checkpoint: %s", cfg.checkpoint.pretrained_checkpoint)
@@ -495,18 +563,29 @@ def euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     cfg.optimizer = opt_cfg
     cfg.scheduler = scheduler_cfg
 
-    cfg.checkpoint.save = f"{EUROVL_RUNS}/eurollm_sft"
+    run = f"{spec['run_prefix']}_sft"
+    cfg.checkpoint.save = f"{EUROVL_RUNS}/{run}"
     cfg.checkpoint.load = cfg.checkpoint.save  # resume from same dir (empty 1st run -> uses pretrained)
     cfg.logger.tensorboard_dir = None  # W&B only (TB is enabled by a non-None dir; disable it)
     cfg.logger.wandb_project = "EuroVL"
-    cfg.logger.wandb_exp_name = "eurollm-sft"
-    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/eurollm_sft/wandb"
+    cfg.logger.wandb_exp_name = run.replace("_", "-")
+    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{run}/wandb"
 
     return cfg
 
 
 def euro_vl_2b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
-    """EuroVL-2B (EuroLLM-1.7B-Instruct-2512 + MoonViT, M-RoPE) **projector-alignment (PA /
+    """PA config for EuroVL-2B (EuroLLM-1.7B-Instruct-2512); see :func:`_euro_vl_pa_config`."""
+    return _euro_vl_pa_config(seq_length, size="2b")
+
+
+def euro_vl_9b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
+    """PA config for EuroVL-9B (EuroLLM-9B-Instruct-2512v2, TP=2); see :func:`_euro_vl_pa_config`."""
+    return _euro_vl_pa_config(seq_length, size="9b")
+
+
+def _euro_vl_pa_config(seq_length: int, size: str) -> ConfigContainer:
+    """EuroVL (EuroLLM-Instruct + MoonViT, M-RoPE) **projector-alignment (PA /
     stage-1)** config.
 
     Freezes the pretrained LLM + vision tower and trains ONLY the (random-init) multimodal
@@ -527,7 +606,7 @@ def euro_vl_2b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
             scripts/training/run_recipe.py --recipe euro_vl_2b_pa_sft_config --step_func vlm_step \\
             train.train_iters=2158 dataset.num_workers=8
     """
-    cfg = _build_base_sft_config(seq_length=seq_length)
+    cfg = _build_base_sft_config(seq_length=seq_length, size=size)
 
     # PA: freeze the pretrained LLM + vision tower; train only the projector.
     cfg.model.freeze_language_model = True
@@ -572,13 +651,14 @@ def euro_vl_2b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
 
     # Write checkpoints/logs to scratch (PA subdir), NOT the $HOME-bound cwd. PA converges fast,
     # so save more often than the SFT default.
-    cfg.checkpoint.save = f"{EUROVL_RUNS}/eurollm_pa"
+    run = f"{_EUROLLM_SIZES[size]['run_prefix']}_pa"
+    cfg.checkpoint.save = f"{EUROVL_RUNS}/{run}"
     cfg.checkpoint.load = cfg.checkpoint.save  # resume from same dir (empty 1st run -> uses pretrained)
     cfg.logger.tensorboard_dir = None  # W&B only (TB is enabled by a non-None dir; disable it)
     # W&B (project only — the API key comes from the WANDB_API_KEY env var, never committed).
     cfg.logger.wandb_project = "EuroVL"
-    cfg.logger.wandb_exp_name = "eurollm-pa"
-    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/eurollm_pa/wandb"
+    cfg.logger.wandb_exp_name = run.replace("_", "-")
+    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{run}/wandb"
 
     return cfg
 
@@ -586,13 +666,58 @@ def euro_vl_2b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
 # =============================================================================
 # Qwen3EuroVL oracle — Qwen3-1.7B backbone + MoonViT, interleaved M-RoPE
 # =============================================================================
-def _make_qwen3_euro_vl_provider() -> Qwen3EuroVLModelProvider:
+# Qwen3-8B's decoder (its config.json). head_dim (128), rope_theta (1e6), QK-norm, SwiGLU and RMSNorm
+# eps (1e-6) are Qwen3-1.7B's; unlike the 1.7B, the 8B does NOT tie its embeddings.
+_QWEN3_8B_ARCH = dict(
+    num_layers=36,
+    hidden_size=4096,
+    ffn_hidden_size=12288,
+    num_attention_heads=32,
+    num_query_groups=8,
+    share_embeddings_and_output_weights=False,
+    projector_output_dim=4096,
+)
+
+# Per-size settings of the Qwen3-backbone recipes; names and paths of the 2B runs are kept as they
+# were. The 8B runs at TP=2 for the same reason as EuroVL-9B (see _EUROLLM_SIZES). 151936 splits
+# evenly at TP=2 and 4, so the Qwen3 vocab needs no padding at any TP. No activation recompute: at 4
+# nodes the 8B peaked at 87.7 GB of 95 (~82 GB expected at 64 nodes), against the 9B's 93.5.
+_QWEN3_SIZES = {
+    "2b": dict(
+        arch={},
+        hf=QWEN3_EUROVL_HF,
+        mcore=QWEN3_EUROVL_MCORE,
+        tp=1,
+        # `qwen3_pa_pyav_vect` is the newest Qwen3 PA run and matches the EuroLLM PA's 3720 iterations.
+        pa_save="qwen3_pa_pyav_vect",
+        pa_wandb=("qwen3-pa", "qwen3_pa"),
+        pa_checkpoint=f"{EUROVL_RUNS}/qwen3_pa_pyav_vect/iter_0003720/",
+        sft_save="qwen3_sft_full",
+        sft_wandb="qwen3-sft-full",
+    ),
+    "8b": dict(
+        arch=_QWEN3_8B_ARCH,
+        hf=QWEN3_8B_EUROVL_HF,
+        mcore=QWEN3_8B_EUROVL_MCORE,
+        tp=2,
+        pa_save="qwen3_8b_pa",
+        pa_wandb=("qwen3-8b-pa", "qwen3_8b_pa"),
+        pa_checkpoint=f"{EUROVL_RUNS}/qwen3_8b_pa/iter_0002158/",  # final iter of qwen3_euro_vl_8b_pa_sft_config
+        sft_save="qwen3_8b_sft_full",
+        sft_wandb="qwen3-8b-sft-full",
+    ),
+}
+
+
+def _make_qwen3_euro_vl_provider(**arch_overrides) -> Qwen3EuroVLModelProvider:
     """Build Qwen3EuroVLModelProvider: Qwen3-1.7B backbone + MoonViT-SO-400M.
 
     The M-RoPE fields (``position_embedding_type="mrope"``, ``mrope_section=[24,20,20]``,
     ``apply_rope_fusion=False``) come from the :class:`Qwen3EuroVLModelProvider` defaults.
+
+    ``arch_overrides`` replace the 1.7B decoder settings for another Qwen3 size (``_QWEN3_8B_ARCH``).
     """
-    return Qwen3EuroVLModelProvider(
+    kwargs = dict(
         # Qwen3-1.7B architecture
         num_layers=28,
         hidden_size=2048,
@@ -638,9 +763,11 @@ def _make_qwen3_euro_vl_provider() -> Qwen3EuroVLModelProvider:
         vision_pad_token_id=151654,
         video_token_id=151656,
     )
+    kwargs.update(arch_overrides)
+    return Qwen3EuroVLModelProvider(**kwargs)
 
 
-def _build_qwen3_base_sft_config() -> ConfigContainer:
+def _build_qwen3_base_sft_config(size: str = "2b") -> ConfigContainer:
     """Shared Qwen3EuroVL scaffold — Qwen3-1.7B + MoonViT over the energon blend.
 
     Private, like :func:`_build_base_sft_config` on the EuroLLM side: the two public Qwen3
@@ -666,16 +793,17 @@ def _build_qwen3_base_sft_config() -> ConfigContainer:
     from megatron.bridge.data.energon.euro_vl_task_encoder import EuroVLTaskEncoder
     from megatron.bridge.models.euro_vl.euro_vl_processor import Qwen3EuroVLProcessor
 
+    spec = _QWEN3_SIZES[size]
     cfg = _sft_common_vlm()
 
-    # Model: Qwen3-1.7B backbone + MoonViT (mrope from provider defaults).
-    cfg.model = _make_qwen3_euro_vl_provider()
+    # Model: Qwen3 backbone + MoonViT (mrope from provider defaults).
+    cfg.model = _make_qwen3_euro_vl_provider(**spec["arch"])
 
-    # Parallel settings (2B-scale: TP=1 is fastest; see throughput notes in current.md).
-    cfg.model.tensor_model_parallel_size = 1
+    # Parallel settings (2B-scale: TP=1 is fastest; see throughput notes in current.md. 8B: TP=2).
+    cfg.model.tensor_model_parallel_size = spec["tp"]
     cfg.model.pipeline_model_parallel_size = 1
     cfg.model.context_parallel_size = 1
-    cfg.model.sequence_parallel = False
+    cfg.model.sequence_parallel = spec["tp"] > 1
 
     # All modules trainable by default; freeze via CLI for PA (docstring above).
     cfg.model.freeze_language_model = False
@@ -734,7 +862,7 @@ def _build_qwen3_base_sft_config() -> ConfigContainer:
     cfg.ddp.average_in_collective = False
 
     # seq_length sets the video token budget (fps + total_pixels smart-resize policy).
-    processor = Qwen3EuroVLProcessor.from_pretrained(QWEN3_EUROVL_HF, seq_length=cfg.model.seq_length)
+    processor = Qwen3EuroVLProcessor.from_pretrained(spec["hf"], seq_length=cfg.model.seq_length)
     task_encoder = EuroVLTaskEncoder(
         processor=processor,
         seq_length=cfg.model.seq_length,
@@ -762,7 +890,7 @@ def _build_qwen3_base_sft_config() -> ConfigContainer:
     # Megatron-converted checkpoint at setup time. This is the whole point of the oracle —
     # training starts from real weights, not random init. MUST be the Megatron dir, NOT the
     # HF dir (the loader silently skips a raw HF checkpoint -> random init -> loss ~ln(vocab)).
-    cfg.checkpoint.pretrained_checkpoint = QWEN3_EUROVL_MCORE
+    cfg.checkpoint.pretrained_checkpoint = spec["mcore"]
 
     # Self-contained checkpoints: train with the REAL assembled Qwen3EuroVL tokenizer (vision
     # special tokens + chat template) instead of the _sft_common_vlm NullTokenizer placeholder.
@@ -774,7 +902,7 @@ def _build_qwen3_base_sft_config() -> ConfigContainer:
     # tokenizer from the checkpoint itself instead of a separate hardcoded path.
     cfg.checkpoint.save_tokenizer_assets = True
     cfg.tokenizer.tokenizer_type = "HuggingFaceTokenizer"
-    cfg.tokenizer.tokenizer_model = QWEN3_EUROVL_HF
+    cfg.tokenizer.tokenizer_model = spec["hf"]
 
     # Write training checkpoints/logs to scratch (per-recipe subdir), NOT the $HOME-bound cwd.
     cfg.checkpoint.save = f"{EUROVL_RUNS}/qwen3_sft"
@@ -789,6 +917,19 @@ def _build_qwen3_base_sft_config() -> ConfigContainer:
 
 
 def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
+    """Full-SFT config for Qwen3EuroVL-2B (Qwen3-1.7B); see :func:`_qwen3_euro_vl_sft_config`."""
+    return _qwen3_euro_vl_sft_config(seq_length, size="2b")
+
+
+def qwen3_euro_vl_8b_sft_config(seq_length: int = 8192) -> ConfigContainer:
+    """Full-SFT config for Qwen3EuroVL-8B (Qwen3-8B, TP=2); see :func:`_qwen3_euro_vl_sft_config`.
+
+    Requires the 8B PA run (:func:`qwen3_euro_vl_8b_pa_sft_config`) to have finished.
+    """
+    return _qwen3_euro_vl_sft_config(seq_length, size="8b")
+
+
+def _qwen3_euro_vl_sft_config(seq_length: int, size: str) -> ConfigContainer:
     """Qwen3EuroVL **full SFT** over the complete mixture — the Qwen3 twin of
     :func:`euro_vl_2b_sft_config`.
 
@@ -826,16 +967,16 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     """
     from megatron.bridge.models.euro_vl.euro_vl_processor import Qwen3EuroVLProcessor
 
-    cfg = _build_qwen3_base_sft_config()
+    spec = _QWEN3_SIZES[size]
+    cfg = _build_qwen3_base_sft_config(size)
 
     # Stage 2 must continue from projector alignment, never from the random-init projector --
-    # same rule (and same failure mode if ignored) as the EuroLLM SFT config. `qwen3_pa_pyav_vect`
-    # is the newest Qwen3 PA run and matches the EuroLLM PA's 3720 iterations.
-    pa_run_dir = f"{EUROVL_RUNS}/qwen3_pa_pyav_vect"
-    pa_checkpoint = f"{pa_run_dir}/iter_0003720/"
+    # same rule (and same failure mode if ignored) as the EuroLLM SFT config.
+    pa_checkpoint = spec["pa_checkpoint"]
     if not os.path.exists(pa_checkpoint):
+        pa_recipe = "qwen3_euro_vl_pa_sft_config" if size == "2b" else f"qwen3_euro_vl_{size}_pa_sft_config"
         raise FileNotFoundError(
-            f"No Qwen3 PA checkpoint found at {pa_checkpoint!r}. Run qwen3_euro_vl_pa_sft_config "
+            f"No Qwen3 PA checkpoint found at {pa_checkpoint!r}. Run {pa_recipe} "
             "first, or point this at the PA run you want to continue from."
         )
     cfg.checkpoint.pretrained_checkpoint = pa_checkpoint
@@ -933,7 +1074,7 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
         # log_unexpected logs it and leaves the pool at its designed init instead.
         cfg.checkpoint.dist_ckpt_strictness = "log_unexpected"
         processor = Qwen3EuroVLProcessor.from_pretrained(
-            QWEN3_EUROVL_HF,
+            spec["hf"],
             seq_length=seq_length,
             video_merge_kernel_size=cfg.model.video_merge_kernel_size,
             video_budget_merge_kernel_size=policy["video_budget_merge_kernel_size"],
@@ -950,15 +1091,25 @@ def qwen3_euro_vl_2b_sft_config(seq_length: int = 8192) -> ConfigContainer:
     # divisible by the data-parallel size: 1024 works up to 256 ranks (64 nodes x 4 GPUs).
     cfg.train.global_batch_size = 1024
 
-    cfg.checkpoint.save = f"{EUROVL_RUNS}/qwen3_sft_full"
+    cfg.checkpoint.save = f"{EUROVL_RUNS}/{spec['sft_save']}"
     cfg.checkpoint.load = cfg.checkpoint.save  # resume from same dir (empty 1st run -> uses PA)
-    cfg.logger.wandb_exp_name = "qwen3-sft-full"
-    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/qwen3_sft_full/wandb"
+    cfg.logger.wandb_exp_name = spec["sft_wandb"]
+    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{spec['sft_save']}/wandb"
 
     return cfg
 
 
 def qwen3_euro_vl_pa_sft_config() -> ConfigContainer:
+    """PA config for Qwen3EuroVL-2B (Qwen3-1.7B); see :func:`_qwen3_euro_vl_pa_config`."""
+    return _qwen3_euro_vl_pa_config(size="2b")
+
+
+def qwen3_euro_vl_8b_pa_sft_config() -> ConfigContainer:
+    """PA config for Qwen3EuroVL-8B (Qwen3-8B, TP=2); see :func:`_qwen3_euro_vl_pa_config`."""
+    return _qwen3_euro_vl_pa_config(size="8b")
+
+
+def _qwen3_euro_vl_pa_config(size: str) -> ConfigContainer:
     """Qwen3EuroVL **projector-alignment (PA / stage-1)** config.
 
     Freezes the pretrained LLM + vision tower and trains ONLY the (random-init) multimodal
@@ -983,7 +1134,8 @@ def qwen3_euro_vl_pa_sft_config() -> ConfigContainer:
             scripts/training/run_recipe.py --recipe qwen3_euro_vl_pa_sft_config --step_func vlm_step \\
             train.train_iters=2000 dataset.num_workers=8
     """
-    cfg = _build_qwen3_base_sft_config()
+    spec = _QWEN3_SIZES[size]
+    cfg = _build_qwen3_base_sft_config(size)
 
     # PA: freeze the pretrained LLM + vision tower; train only the projector.
     cfg.model.freeze_language_model = True
@@ -1026,13 +1178,13 @@ def qwen3_euro_vl_pa_sft_config() -> ConfigContainer:
 
     # Write checkpoints/logs to scratch (PA subdir), NOT the $HOME-bound cwd. PA converges fast,
     # so save more often than the SFT default (every 100 iters).
-    cfg.checkpoint.save = f"{EUROVL_RUNS}/qwen3_pa_pyav_vect"
+    cfg.checkpoint.save = f"{EUROVL_RUNS}/{spec['pa_save']}"
     cfg.checkpoint.load = cfg.checkpoint.save  # resume from same dir (empty 1st run -> uses pretrained)
     cfg.logger.tensorboard_dir = None  # W&B only (TB is enabled by a non-None dir; disable it)
     # W&B (project only — the API key comes from the WANDB_API_KEY env var, never committed).
     cfg.logger.wandb_project = "EuroVL"
-    cfg.logger.wandb_exp_name = "qwen3-pa"
-    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/qwen3_pa/wandb"
+    cfg.logger.wandb_exp_name, wandb_dir = spec["pa_wandb"]
+    cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{wandb_dir}/wandb"
 
     return cfg
 

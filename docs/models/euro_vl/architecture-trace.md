@@ -208,6 +208,8 @@ GPUs per copy; per GPU-hour TP=2 is ~1.6x cheaper.
 **Checkpoints.** A TP=2 training checkpoint (131 GB at 4 nodes: weights + Adam state in 16 shards)
 exports to HF, and the export's logits match the Megatron TP=2 forward as closely as the
 untrained model's did (mean cosine 0.99995, NLL 15.2465 vs 15.2447).
+Resuming that run from its step-8 checkpoint restored the dataloader state at iteration 8 (sample
+576, no replay) and gave losses 2.743 / 2.403 at steps 9-10 against 2.735 / 2.399 uninterrupted.
 
 ## Data loader: the energon worker-split bug (found 2026-10-03)
 

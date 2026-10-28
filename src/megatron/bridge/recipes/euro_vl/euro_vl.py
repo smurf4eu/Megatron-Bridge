@@ -584,6 +584,17 @@ def euro_vl_9b_pa_sft_config(seq_length: int = 8192) -> ConfigContainer:
     return _euro_vl_pa_config(seq_length, size="9b")
 
 
+def _match_2b_pa_data_settings(cfg: ConfigContainer) -> None:
+    """Data-side settings every PA run shares with the 2B PA run (``eurollm_pa_v2``, job 1873151).
+
+    That run predates the answer-trim rule (2026-09-22), so overflowing samples were skipped,
+    not trimmed; its launcher set packing_buffer_size=90 and eval_iters=64.
+    """
+    cfg.dataset.task_encoder.min_answer_tokens_after_trim = None
+    cfg.dataset.packing_buffer_size = 90
+    cfg.validation.eval_iters = 64
+
+
 def _euro_vl_pa_config(seq_length: int, size: str) -> ConfigContainer:
     """EuroVL (EuroLLM-Instruct + MoonViT, M-RoPE) **projector-alignment (PA /
     stage-1)** config.
@@ -628,6 +639,7 @@ def _euro_vl_pa_config(seq_length: int, size: str) -> ConfigContainer:
     cfg.dataset.task_encoder.sqrt_loss_weighting = False
     cfg.model.calculate_per_token_loss = False
     cfg.ddp.average_in_collective = True
+    _match_2b_pa_data_settings(cfg)
 
     # global_batch_size=1024 already comes from the base config's default; no override needed.
 
@@ -1155,6 +1167,7 @@ def _qwen3_euro_vl_pa_config(size: str) -> ConfigContainer:
     cfg.dataset.task_encoder.sqrt_loss_weighting = False
     cfg.model.calculate_per_token_loss = False
     cfg.ddp.average_in_collective = True
+    _match_2b_pa_data_settings(cfg)
 
     cfg.train.global_batch_size = 1024
     cfg.dataset.global_batch_size = 1024

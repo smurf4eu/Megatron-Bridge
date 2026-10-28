@@ -196,14 +196,66 @@ def test_language_model_keeps_full_sequence_embeddings(make, monkeypatch):
     assert seen["scatter_embedding_sequence_parallel"] is False
 
 
-@pytest.mark.parametrize(
-    "build", [lambda: _pa("2b"), lambda: _pa("9b"), lambda: _qwen3_pa("2b"), lambda: _qwen3_pa("8b")]
-)
-def test_pa_schedule_matches_the_2b_runs(build):
-    # The 2B PA checkpoints (eurollm_pa_v2, qwen3_pa_pyav_vect) were trained for 3720 steps at
-    # GBS 1024 with 10% warmup and cosine decay over the run; every size keeps that schedule.
-    cfg = build()
-    assert cfg.train.train_iters == 3720
-    assert cfg.train.global_batch_size == 1024
-    assert cfg.scheduler.lr_warmup_iters == 372
-    assert cfg.scheduler.lr_decay_iters == 3720
+def _pa_hyperparameters(cfg):
+    te = cfg.dataset.task_encoder
+    return dict(
+        train_iters=cfg.train.train_iters,
+        micro_batch_size=cfg.train.micro_batch_size,
+        global_batch_size=cfg.train.global_batch_size,
+        seq_length=cfg.model.seq_length,
+        lr=cfg.optimizer.lr,
+        min_lr=cfg.optimizer.min_lr,
+        weight_decay=cfg.optimizer.weight_decay,
+        adam_betas=(cfg.optimizer.adam_beta1, cfg.optimizer.adam_beta2),
+        clip_grad=cfg.optimizer.clip_grad,
+        lr_warmup_iters=cfg.scheduler.lr_warmup_iters,
+        lr_decay_iters=cfg.scheduler.lr_decay_iters,
+        lr_decay_style=cfg.scheduler.lr_decay_style,
+        freeze=(cfg.model.freeze_language_model, cfg.model.freeze_vision_model, cfg.model.freeze_vision_projection),
+        calculate_per_token_loss=cfg.model.calculate_per_token_loss,
+        average_in_collective=cfg.ddp.average_in_collective,
+        mixture_file=cfg.dataset.mixture_file,
+        packing_buffer_size=cfg.dataset.packing_buffer_size,
+        num_workers=cfg.dataset.num_workers,
+        sqrt_loss_weighting=te.sqrt_loss_weighting,
+        skip_on_truncation=te.skip_on_truncation,
+        min_answer_tokens_after_trim=te.min_answer_tokens_after_trim,
+        eval_interval=cfg.validation.eval_interval,
+        eval_iters=cfg.validation.eval_iters,
+        save_interval=cfg.checkpoint.save_interval,
+        seed=cfg.rng.seed,
+    )
+
+
+def test_every_pa_run_shares_the_2b_hyperparameters():
+    # eurollm_pa_v2 (job 1873151): 3720 steps at GBS 1024, 10% warmup + cosine over the run,
+    # 2e-4 -> 2e-5, no answer trimming (it predates the rule), packing buffer 90, 64 eval iters.
+    expected = dict(
+        train_iters=3720,
+        micro_batch_size=1,
+        global_batch_size=1024,
+        seq_length=8192,
+        lr=2e-4,
+        min_lr=2e-5,
+        weight_decay=0.01,
+        adam_betas=(0.9, 0.95),
+        clip_grad=1.0,
+        lr_warmup_iters=372,
+        lr_decay_iters=3720,
+        lr_decay_style="cosine",
+        freeze=(True, True, False),
+        calculate_per_token_loss=False,
+        average_in_collective=True,
+        mixture_file=f"{recipes.EUROVL_ENERGON_ROOT}/mixture_pa.yaml",
+        packing_buffer_size=90,
+        num_workers=8,
+        sqrt_loss_weighting=False,
+        skip_on_truncation=True,
+        min_answer_tokens_after_trim=None,
+        eval_interval=500,
+        eval_iters=64,
+        save_interval=500,
+        seed=1234,
+    )
+    for cfg in (_pa("2b"), _pa("9b"), _qwen3_pa("2b"), _qwen3_pa("8b")):
+        assert _pa_hyperparameters(cfg) == expected

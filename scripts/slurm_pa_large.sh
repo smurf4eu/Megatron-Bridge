@@ -43,9 +43,13 @@ if [ "${SMOKE:-0}" = 1 ]; then
     name=smoke-$name
 fi
 
+# Queued below every other job of ours (priorities here differ by < 2,000; the age factor adds at
+# most 32,500 over 7 days), so the 2B Quokka links and eval jobs go first. NICE=0 for normal priority.
+NICE=${NICE:-10000}
+
 mkdir -p logs/pa_large
 logs="--output=logs/pa_large/${name}_%j.out --error=logs/pa_large/${name}_%j.err"
 # Chained links keep these logs too (the launcher's own #SBATCH --output is the Quokka SFT's dir).
-export CHAIN_SBATCH_ARGS="$logs ${CHAIN_SBATCH_ARGS:-}"
+export CHAIN_SBATCH_ARGS="$logs --nice=$NICE ${CHAIN_SBATCH_ARGS:-}"
 # shellcheck disable=SC2086
-sbatch --parsable --nodes=64 --job-name="$name" $logs "$@" scripts/slurm_eurollm_sft_full_64n.sh
+sbatch --parsable --nodes=64 --nice="$NICE" --job-name="$name" $logs "$@" scripts/slurm_eurollm_sft_full_64n.sh

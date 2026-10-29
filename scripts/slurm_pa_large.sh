@@ -10,7 +10,7 @@
 # The recipe sets the same values (tests/unit_tests/recipes/test_euro_vl_large_recipes.py pins
 # them); they are repeated here only because that launcher overrides them with its SFT defaults.
 #
-#   scripts/slurm_pa_large.sh eurollm                       # 32 nodes, chains until 3720
+#   scripts/slurm_pa_large.sh eurollm                       # 64 nodes: ~8 h (9B) / ~6 h (8B), one link
 #   scripts/slurm_pa_large.sh qwen3 --nodes=16              # extra args go to sbatch
 #
 # Smoke (two 10-iteration links at GBS 128, the second resuming the first, into a scratch dir):
@@ -48,4 +48,4 @@ logs="--output=logs/pa_large/${name}_%j.out --error=logs/pa_large/${name}_%j.err
 # Chained links keep these logs too (the launcher's own #SBATCH --output is the Quokka SFT's dir).
 export CHAIN_SBATCH_ARGS="$logs ${CHAIN_SBATCH_ARGS:-}"
 # shellcheck disable=SC2086
-sbatch --parsable --nodes=32 --job-name="$name" $logs "$@" scripts/slurm_eurollm_sft_full_64n.sh
+sbatch --parsable --nodes=64 --job-name="$name" $logs "$@" scripts/slurm_eurollm_sft_full_64n.sh

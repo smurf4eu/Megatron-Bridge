@@ -128,6 +128,14 @@ hard-coded 2158 for every size (2B included), and warmup and decay are computed 
 a CLI `train.train_iters=3720` alone would have kept a 2158-step cosine. The full SFT recipes load
 `eurollm_9b_pa/iter_0003720` and `qwen3_8b_pa/iter_0003720`.
 
+**PA stays image-only** (decided 2026-10-29), on the same `mixture_pa.yaml` as the 2B: captioning
+52.7%, knowledge 31.8%, OCR 15.5% of steps; the multi-image and video entries stay commented out.
+With the default `video_pool=None`, a video frame goes through the same per-frame MoonViT + projector
+path as an image, and the frozen LLM cannot learn cross-frame structure in PA, so video would add
+decode cost without teaching the projector anything new. It also keeps the 2B vs 9B/8B comparison
+clean. Qwen3-VL Stage 0 (merger only: captions, visual knowledge, OCR) and the LLaVA-OneVision recipe
+(projector on image captions, multi-image and video only in later full-parameter stages) do the same.
+
 ## Supervision (loss mask)
 
 Derived from the chat-template markers, never by searching for the answer text:

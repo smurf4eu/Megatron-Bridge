@@ -50,6 +50,7 @@ falls back to using every discovered dataset at ``r=1`` (one epoch each)::
       sharegpt4o: 2.0
 """
 
+import collections
 import hashlib
 import logging
 import math
@@ -139,9 +140,12 @@ class EuroVLEnergonProvider(EnergonProvider):
 
         Counts rows in ``.nv-meta/index.sqlite`` whose shard is listed under
         ``split_parts.train`` in ``split.yaml`` — i.e. the samples actually trained on (val/test
-        shards are excluded). Shard ``shard-00004.tar`` maps to ``tar_file_id`` by its numeric
-        index. Falls back to the full index count if ``split.yaml`` is missing or the
-        shard→id mapping is inconsistent (train+val+test != total), which is logged.
+        shards are excluded). A shard maps to ``tar_file_id`` by its position in
+        ``shard_counts`` of ``.nv-meta/.info.yaml``, the order energon prepare numbers the tars
+        in. The number in the file name is NOT the id: in a flat layout ``val-000000.tar`` is the
+        last tar, not tar 0. Only without ``.info.yaml`` does the file-name number stand in.
+        Falls back to the full index count if ``split.yaml`` is missing or the shard→id mapping
+        is inconsistent (train+val+test != total), which is logged.
         """
         meta = os.path.join(path, ".nv-meta")
         idx = os.path.join(meta, "index.sqlite")
@@ -158,8 +162,28 @@ class EuroVLEnergonProvider(EnergonProvider):
             if not os.path.exists(split_path):
                 return total
 
+            # Shard name -> tar_file_id from the .info.yaml order (full relative name, plus the
+            # bare file name where that is unique).
+            tar_ids: dict[str, int] = {}
+            info_path = os.path.join(meta, ".info.yaml")
+            if os.path.exists(info_path):
+                names = list(((yaml.safe_load(open(info_path)) or {}).get("shard_counts") or {}))
+                tar_ids = {name: i for i, name in enumerate(names)}
+                base_counts = collections.Counter(os.path.basename(name) for name in names)
+                for i, name in enumerate(names):
+                    base = os.path.basename(name)
+                    if base_counts[base] == 1:
+                        tar_ids.setdefault(base, i)
+
+            def _tar_id(shard: str) -> int | None:
+                for key in (shard, os.path.basename(shard)):
+                    if key in tar_ids:
+                        return tar_ids[key]
+                m = re.search(r"(\d+)", os.path.basename(shard))
+                return int(m.group(1)) if m else None
+
             def _count(shards) -> int:
-                ids = [int(m.group(1)) for s in (shards or []) if (m := re.search(r"(\d+)", os.path.basename(s)))]
+                ids = [i for s in (shards or []) if (i := _tar_id(s)) is not None]
                 if not ids:
                     return 0
                 q = "select count(*) from samples where tar_file_id in (%s)" % ",".join("?" * len(ids))

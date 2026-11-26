@@ -88,6 +88,10 @@ class EuroVLEnergonProvider(EnergonProvider):
     pack_to_seq_length: bool = True
     # Where to write the generated metadataset YAML (defaults to ``root``).
     metadataset_dir: Optional[str] = None
+    # Largest repeat factor a mixture may use. The InternVL-style cap of 4 guards against typos;
+    # raise it only on purpose, e.g. a partial regeneration of a dataset that must carry the
+    # original's full weight in the blend (``dataset.max_repeat_factor=25``).
+    max_repeat_factor: float = _MAX_REPEAT_FACTOR
 
     def _discover_datasets(self) -> dict[str, str]:
         """Map dataset name -> absolute path, for every prepared dataset (``.nv-meta``) under root.
@@ -231,8 +235,8 @@ class EuroVLEnergonProvider(EnergonProvider):
         factors: dict[str, float] = {}  # built only from the file; unlisted datasets stay out
 
         def apply(key: str, r: float) -> None:
-            if not (0.0 <= r <= _MAX_REPEAT_FACTOR):
-                raise ValueError(f"repeat factor for {key!r} must be in [0, {_MAX_REPEAT_FACTOR}], got {r}")
+            if not (0.0 <= r <= self.max_repeat_factor):
+                raise ValueError(f"repeat factor for {key!r} must be in [0, {self.max_repeat_factor}], got {r}")
             if key in datasets:  # leaf dataset name
                 targets = [datasets[key]]
             elif key in by_relpath:  # relative path to a dataset

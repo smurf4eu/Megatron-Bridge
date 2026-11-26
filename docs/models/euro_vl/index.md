@@ -166,7 +166,8 @@ recipe or an unstamped older run.
 Training data is served by **Megatron-Energon**. A repeat-factor blend is generated at runtime
 from a `mixture.yaml` of per-dataset weights, discovered under a configurable data root
 (`EuroVLEnergonProvider`). Each sample is a media file plus a `{key}.json` holding a ChatML
-conversation.
+conversation. Repeat factors are capped at 4 (InternVL's range) to catch typos; a run that must give a
+partial dataset its original's full weight raises the cap explicitly with `dataset.max_repeat_factor`.
 
 Five behaviours worth knowing:
 

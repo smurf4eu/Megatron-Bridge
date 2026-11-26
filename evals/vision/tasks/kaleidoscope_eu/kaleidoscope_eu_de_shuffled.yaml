@@ -1,0 +1,35 @@
+# Kaleidoscope German split with options shuffled per question (seeded by its own text): all 722 German questions
+# list the correct answer first. Otherwise identical to kaleidoscope_eu.yaml. Merged back into the EU-9 score by
+# evals/common/rescore_kaleidoscope_lenient.py --de-shuffled.
+dataset_path: CohereLabs/kaleidoscope
+test_split: train
+task: "kaleidoscope_eu_de_shuffled"
+task_alias: "Kaleidoscope German, options shuffled (direct)"
+output_type: generate_until
+process_docs: !function utils.kaleidoscope_eu_de_shuffled_process_docs
+doc_to_visual: !function utils.kaleidoscope_doc_to_visual
+doc_to_text: !function utils.kaleidoscope_doc_to_text
+doc_to_messages: !function utils.kaleidoscope_doc_to_messages
+doc_to_target: "answer"
+process_results: !function utils.kaleidoscope_process_results
+generation_kwargs:
+  max_new_tokens: 1024
+  temperature: 0
+  do_sample: false
+metric_list:
+  - metric: kaleidoscope_acc
+    aggregation: !function utils.kaleidoscope_aggregate_accuracy
+    higher_is_better: true
+  - metric: kaleidoscope_valid_acc
+    aggregation: !function utils.kaleidoscope_aggregate_valid_accuracy
+    higher_is_better: true
+  - metric: kaleidoscope_format_error
+    aggregation: !function utils.kaleidoscope_aggregate_format_error
+    higher_is_better: false
+lmms_eval_specific_kwargs:
+  default:
+    prompt_type: "direct"
+metadata:
+  version: 0.0
+  image_size: 512
+  lenient_extraction: false

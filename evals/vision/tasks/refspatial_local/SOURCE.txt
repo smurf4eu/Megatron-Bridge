@@ -1,0 +1,4 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/refspatial/.
+Changes vs upstream: process_results_use_image: true (so the `mask` image column survives into
+process_results -- upstream raises KeyError: 'mask' and cannot score at all), and process_results accepts the
+model's native 0-1000 coordinate grid. Aggregation and mask scoring are upstream's.

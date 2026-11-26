@@ -1,0 +1,37 @@
+# MathVista testmini, cot arm of the chain-of-thought A/B. Only the shot_type differs between the arms:
+# "format-prompt" is the answer-only hint used by tasks/mathvista_rule; "reason-first" is upstream MathVista's own
+# chain-of-thought hint ("First perform reasoning, then finally ... in the following format: Answer: xxx.").
+dataset_path: AI4Math/MathVista
+dataset_kwargs:
+  token: True
+task: "cotab_mathvista_cot"
+test_split: testmini
+output_type: generate_until
+doc_to_visual: !function utils.mathvista_doc_to_visual
+doc_to_text: !function utils.mathvista_cot_doc_to_text
+doc_to_target: "answer"
+process_results: !function utils.mathvista_cotab_process_results
+generation_kwargs:
+  max_new_tokens: 16384
+  temperature: 0
+metric_list:
+  - metric: cot_acc
+    aggregation: !function utils.agg_acc
+    higher_is_better: true
+  - metric: cot_acc_upstream
+    aggregation: !function utils.agg_acc_upstream
+    higher_is_better: true
+  - metric: cot_commit_rate
+    aggregation: !function utils.agg_commit_rate
+    higher_is_better: true
+  - metric: cot_median_chars
+    aggregation: !function utils.agg_median_chars
+    higher_is_better: false
+lmms_eval_specific_kwargs:
+  default:
+    shot_type: "reason-first"
+    shot: 0
+    use_caption: False
+    use_ocr: False
+metadata:
+  version: 0.0

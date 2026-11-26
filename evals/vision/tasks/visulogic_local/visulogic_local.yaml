@@ -1,0 +1,28 @@
+# VisuLogic loaded from the local HF hub snapshot, so it works on offline compute nodes.
+# Upstream loads VisuLogic/VisuLogic with data_files=data.jsonl; offline, `datasets` cannot match that config to the
+# cache built online. Prompt, image loading and scoring are upstream's (see utils.py / SOURCE.txt).
+dataset_path: json
+dataset_kwargs:
+  data_files: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/hub/datasets--VisuLogic--VisuLogic/snapshots/3e483f8cca0bc766ecc5f70299f2b8a34b5035ca/data.jsonl
+task: visulogic_local
+test_split: train
+output_type: generate_until
+doc_to_visual: !function utils.visulogic_doc_to_visual
+doc_to_text: !function utils.visulogic_doc_to_text
+doc_to_target: !function utils.visulogic_doc_to_target
+generation_kwargs:
+  # Upstream: 64. Instruct models reason before naming the letter and get truncated (15/20 answers had no letter).
+  max_new_tokens: 16384
+  temperature: 0
+  do_sample: false
+process_results: !function utils.visulogic_process_results
+metric_list:
+  - metric: visulogic_acc
+    aggregation: !function utils.visulogic_aggregate_acc
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: "\nAnswer with the option letter only."
+metadata:
+  - version: 0.0

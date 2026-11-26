@@ -1,0 +1,11 @@
+# xGQA EU-3 (en/de/pt), 9,666 questions each: the group mean is the dashboard score. In-domain: GQA's train split
+# is in the SFT mixture (gqa, eurovl_spatial_gqa_lr_mcq); these are its test-dev images, which GQA keeps disjoint.
+group: xgqa_eu
+task:
+  - xgqa_en
+  - xgqa_de
+  - xgqa_pt
+aggregate_metric_list:
+  - metric: xgqa_acc
+    aggregation: mean
+    weight_by_size: false

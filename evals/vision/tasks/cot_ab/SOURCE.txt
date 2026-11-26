@@ -1,0 +1,107 @@
+Chain-of-thought A/B tasks (cotab_*), added 2026-10-10.
+
+PURPOSE
+-------
+Measure whether chain-of-thought prompting helps or hurts on the three benchmarks where it could pay off:
+MMMU (val), MathVista (testmini) and VisuLogic. Every tracked benchmark in the suite suppresses reasoning --
+AI2D / MMStar / MMMU / ALM-Bench / ViMUL all say "answer with the option letter only", EmbSpatial and VSI-Bench
+run at max_new_tokens=16 -- so the suite has no measurement of CoT capability at all.
+
+Six tasks, three pairs. Within a pair the ONLY difference is the instruction in the prompt:
+
+  cotab_mmmu_val_direct    / cotab_mmmu_val_cot
+  cotab_mathvista_direct   / cotab_mathvista_cot
+  cotab_visulogic_direct   / cotab_visulogic_cot
+
+Dataset, split, image loading, decoding budget (max_new_tokens 16384, temperature 0) and the scorer are shared
+by both arms of every pair.
+
+DERIVED FROM
+------------
+  cotab_mmmu_val_*    <- evals/vision/tasks/mmmu_val_local    (lmms-eval 2b8eb1a5 mmmu_val + 16384 budget)
+  cotab_mathvista_*   <- evals/vision/tasks/mathvista_rule    (lmms-eval 2b8eb1a5 mathvista_testmini_format)
+  cotab_visulogic_*   <- evals/vision/tasks/visulogic_local   (lmms-eval 2b8eb1a5 visulogic, local data_files)
+
+The three originals are UNTOUCHED.
+
+PROMPTS
+-------
+direct arms are verbatim copies of the original task's prompt:
+  mmmu        multiple_choice_prompt "Answer with the option's letter from the given choices directly."
+              open_ended_prompt      "Answer the question using a single word or phrase."
+  mathvista   shot_type "format-prompt"  -> "Answer with the option's letter from the given choices directly."
+                                            (and the answer_type-specific "single integer/float/list" hints)
+  visulogic   post_prompt "\nAnswer with the option letter only."
+
+cot arms ask for reasoning and then a machine-extractable commitment:
+  mmmu        "Think step by step, then end your reply with your final answer on its own line in the format
+               'Answer: X', where X is the option letter." (and "... a single word or phrase" for open-ended)
+  mathvista   upstream MathVista's OWN chain-of-thought hint, "First perform reasoning, then finally select the
+              question from the choices in the following format: Answer: xxx." (and its answer_type-specific
+              integer / float-1dp / float-2dp / list variants), used instead of a hand-written string because it
+              already carries those variants and the same "Answer: xxx" commit marker.
+
+              Taken as a hint string only, NOT by switching shot_type wholesale. create_one_query changes more
+              than the hint between shot_types: "format-prompt" renders the question bare and the choices as
+              "A. x", every other shot_type prefixes "Question:" and renders "(A) x", and the "reason-first"
+              hint goes at the TOP of the prompt instead of the bottom. mathvista_cot_doc_to_text() therefore
+              keeps the direct arm's query byte-for-byte and replaces only its last line (verified: the two
+              arms' prompts differ in exactly one line).
+  visulogic   post_prompt "\nThink step by step, then end your reply with your final answer on its own line in
+               the format 'Answer: X', where X is one of A, B, C, D."
+
+WHY A NEW EXTRACTOR (and why it is applied to BOTH arms)
+--------------------------------------------------------
+A CoT arm produces far more prose than a direct arm. Scored with an extractor that cannot read a letter out of a
+reasoning chain, the A/B would measure formatting, not reasoning. Audit of the three stock scorers:
+
+  visulogic  upstream _extract_option_letter handles <answer>X</answer>, \boxed{X}, "answer is/:/- X",
+             "option X" and "(X)". It does NOT handle "**C**", a chain whose last line is a bare "C", or
+             "Hence, D". On a miss it returns "" -> scored wrong. Needs fixing.
+  mmmu       upstream parse_mmmu_multi_choice_response tier-2 matches the bare substring "X " ANYWHERE in the
+             response, so every capital letter followed by a space inside prose is a candidate; and when nothing
+             matches it picks random.choice(all_choices). The random fallback means non-commitment shows up as
+             chance-level noise instead of being reported. Needs fixing (and needs measuring).
+  mathvista  our mathvista_rule takes the LAST standalone option letter, so a chain that commits and then keeps
+             talking ("... the answer is C. A circle would be wrong") extracts A. For integer/float it takes the
+             last number anywhere in the response. Needs fixing.
+
+utils.py adds one CoT-aware extractor, used by BOTH arms of all three pairs:
+
+  tier order (first tier that fires wins; within a tier the LAST allowed match wins, because a chain restates
+  the options before it commits):
+    answer_tag     <answer>C</answer>
+    boxed          \boxed{C}, \boxed{\text{C}}
+    answer_phrase  "answer is C", "Answer: C", "final answer - C", "correct option: (C)", "option C"
+    bold           **C**
+    final_line     one of the last 3 non-empty lines is nothing but the letter ("C", "- C.", "(C)")
+    leading        the reply OPENS with the letter followed by punctuation ("C.", "C) mitochondria", "(C)").
+                   Punctuation is required, so the English article in "A right triangle ..." is not read as A.
+    trailing       the last line ENDS on a standalone letter ("Hence, D")
+    paren          last "(C)" anywhere          <- inferred, NOT counted as a commitment
+    standalone     last standalone letter token <- inferred, NOT counted as a commitment
+    none / empty   nothing recovered
+
+  For MathVista and for MMMU's open-ended questions the same idea applies to a text span rather than a letter:
+  committed_span() takes the last <answer>/\boxed{}/"answer is ..." payload (truncated at end of line), falling
+  back to the original rule extractor on the whole response; a reply of at most 60 characters counts as its own
+  commitment, which is what the direct arm's "a single word or phrase" answers are.
+
+METRICS (all four reported per task, from one run)
+--------------------------------------------------
+  cot_acc            accuracy under the extractor above, percent. "" -> wrong, no random fallback.
+  cot_acc_upstream   accuracy under the benchmark's stock extractor, byte-for-byte (MMMU's includes its
+                     random.choice fallback). Keeps the direct arm comparable to the tracked benchmark number
+                     and isolates how much of any delta is extraction rather than reasoning.
+  cot_commit_rate    percent of responses whose extraction tier is an explicit commitment (the tiers above
+                     "paren"). This is what separates "reasoning does not help" from "cannot terminate".
+  cot_median_chars   median response length in characters.
+
+The per-document record logged with --log_samples also carries the tier, a zlib compression ratio (a low ratio
+means a degenerate repetition loop rather than a chain) and both predictions, so commit rate, length
+distribution and loop rate can be recomputed from the samples jsonl.
+
+NOT CHANGED
+-----------
+Dataset paths, image loading, MathVista's normalize_extracted_answer / safe_equal, MMMU's eval_multi_choice /
+eval_open / parse_open_response, and VisuLogic's gold-answer handling are all upstream's.

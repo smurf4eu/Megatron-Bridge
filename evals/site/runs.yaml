@@ -1,0 +1,1365 @@
+schema: 2
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# family  ->  run (a training strategy/variant)  ->  checkpoint (an iteration)
+#
+# A "run" is one training attempt with one hypothesis. Different data mixtures, loss variants,
+# packing strategies or context lengths are DIFFERENT RUNS, never different checkpoints of the
+# same run -- their curves are not comparable point-for-point and must not share a trend line.
+#
+# IDs (`family/run`) are stable and appear in trace filenames and dashboard URLs, so rename the
+# `label` freely but treat `id` as permanent.
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+
+# Result dirs created from now on should be tagged:
+#     TAG=<family>__<run>__it<iteration>__<suite>
+# e.g. TAG=eurovl-qwen3__sft-full-mix__it12500__doc
+# Double underscores separate the fields so single underscores inside names stay safe. A run with
+# `discover: auto` needs NO manifest edit when a new checkpoint lands -- the exporter finds it.
+# Legacy runs predate the convention and list explicit globs instead.
+tag_convention: "{family}__{run}__it{iteration}__{suite}"
+
+families:
+  - id: eurovl-qwen3
+    label: EuroVL · Qwen3 backbone
+    backbone: {llm: Qwen3-1.7B, vision: MoonViT-SO-400M, vocab: 151936, mrope: interleaved}
+    runs:
+      - id: sft-full-mix
+        publish_traces: false   # 2026-10-31: hidden in All results since the Quokka runs; traces dropped for the 256 MB cap, scores stay
+        label: SFT · full mixture
+        hypothesis: >-
+          Baseline. Full mixture, 8K packing, GBS 1024, save every 500 iters, 1 epoch = 18615 iters.
+        parent: eurovl-qwen3/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_mix
+        recipe: qwen3_euro_vl_2b_sft_config
+        train_iters: 18615
+        status: running
+        discover: auto
+        legacy_checkpoints:          # tagged before the convention existed
+          # Iteration 0 = the SFT starting point. Its language model is bit-identical to Qwen3-1.7B
+          # (all 310 tensors, max|diff| 0, checked 2026-10-12: the LLM was frozen during PA), so the
+          # backbone's text runs ARE this run's iteration-0 text scores. Text only: the vision tower
+          # at iter 0 is the PA projector, which was never evaluated on these benchmarks.
+          - iteration: 0
+            globs: [qwen3_1.7b_text_20260914_2314, qwen3_1p7b_math_code_text_20261003_1228,
+                    textfix_it0_text_*]   # 2026-10-13 corrected text: gsm8k/math500 @2048 tok, neutral-prefix MMLU/GPQA
+          - iteration: 500
+            globs: [eurovl_sft500_vision_*, eurovl_sft500_almbench_*, eurovl_sft500_vimul16_*,
+                    sft500_doc_*, sft500_stem_*, sft500_embodied_*, sft500_mtvqa_*, sft500_ground_*,
+                    # Text track. These three early checkpoints are what locate the text regression:
+                    # ~90-95% of the whole it0->it18615 text delta is already paid by it500.
+                    eurovl_sft500_lm_text_*, textfix_sft500_text_*,
+                    # Gap fill (2026-10-13): MMVU was never run at it500.
+                    sft500_mmvufill_*, sft500_mvbench_bysubtask_*]
+          - iteration: 1500
+            globs: [sft1500_vision_vision_*, sft1500_almbench_*, sft1500_vimul16_*,
+                    sft1500_doc_*, sft1500_embodied_*, eurovl_sft1500_lm_text_*, textfix_sft1500_text_*,
+                    sft1500_muirvideo_*, sft1500_mvbench_bysubtask_*]   # gap fill 2026-10-13: MUIRBench + MMVU + MVBench
+          - iteration: 5500
+            globs: [sft5500_vision_vision_*, sft5500_almbench_*, sft5500_vimul16_*,
+                    sft5500_doc_*, sft5500_embodied_*, eurovl_sft5500_lm_text_*, textfix_sft5500_text_*,
+                    sft5500_muirvideo_*, sft5500_mvbench_bysubtask_*]   # gap fill 2026-10-13: MUIRBench + MMVU + MVBench
+          - iteration: 12500
+            # MVBench needs BOTH dirs and they must stay SEPARATE patterns: resolve_glob() keeps
+            # only the NEWEST dir per pattern, so a combined `sft12500_mvbench_*` would resolve to
+            # the redo dir alone and silently drop the 10 leaves that live in the bysubtask one
+            # (its gpu0/gpu3 died on a transient video read; the redo covers exactly those 10).
+            globs: [sft12500_vision_vision_*, sft12500_almbench_*, sft12500_vimul16_*,
+                    sft12500_doc_*, sft12500_embodied_*, sft12500_muir_*, sft12500_video2_*,
+                    sft12500_mvbench_bysubtask_*, sft12500_mvbench_redo_*,
+                    # Text track (lm-eval on the extracted language model, evals/text). The *_fill_
+                    # dir re-ran ifbench + humaneval_instruct after the first job's GPU 3 died in the
+                    # code_eval cache race (see run_lm_eval.sh); its two tasks are absent from the
+                    # first dir, so the two patterns never collide.
+                    eurovl_sft12500_lm_text_*, eurovl_sft12500_lm_fill_text_*, textfix_sft12500_text_*]
+          # Iteration 15000 is the RE-EXPORT. The first "iter_15000" export was byte-identical to
+          # iter_18615 (AutoBridge loads max(iter_*), not the tracker); those result dirs are
+          # quarantined under results/_invalid_iter15000_was_18615_weights/. The re-export was made
+          # by passing the iteration directory itself and is md5-verified distinct from 18615.
+          - iteration: 15000
+            globs: [sft15000_vision_vision_*, sft15000_almbench_*, sft15000_vimul16_*,
+                    sft15000_doc_*, sft15000_embodied_*, sft15000_muir_*, sft15000_video2_*,
+                    sft15000_mvbench_bysubtask_*,
+                    eurovl_sft15000_lm_text_*, textfix_sft15000_text_*]
+          - iteration: 18615           # final iteration, 1 epoch
+            globs: [sft18615_vision_vision_*, sft18615_almbench_*, sft18615_vimul16_*,
+                    sft18615_doc_*, sft18615_embodied_*, sft18615_muir_*, sft18615_video2_*,
+                    sft18615_mvbench_bysubtask_*,
+                    eurovl_sft18615_lm_text_*, eurovl_sft18615_lm_fill_text_*, textfix_sft18615_text_*,
+                    # MEGA-Bench Coding (2026-10-18): scored offline, megabench_coding_results.json written
+                    # by evals/common/megabench_to_results_json.py. Not the _dryrun_ dir (58 docs).
+                    megabench_coding_sft18615_vision_*]
+          - iteration: 18615    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [sft18615_ocrv2en_merged_vision]
+
+      # Zero-training variants of the run above, evaluated 2026-10-12. Each is its own run because
+      # its numbers are not another point on the sft-full-mix curve: the soup is a different set of
+      # weights, and the resolution variants are the SAME iter_18615 weights served with a higher
+      # image token cap (preprocessor_config.json in_token_limit 8192 / 16384 instead of 4096).
+          # 2026-10-14 category fill (video + text): TempCompass, Video-MMMU MCQ, Video-MME short,
+          # NExT-QA 1/8, MBPP/MBPP+ (fixed extractor), MGSM EU-4 (fixed extractor), Global-MMLU EU-13,
+          # Belebele EU-23. Separate patterns per suite: resolve_glob keeps only the newest dir per pattern.
+          - iteration: 0
+            globs: [catfill_it0_txt_text_*, catfill_it0_mgsmfix_text_*]
+          - iteration: 500   # image category fill
+            globs: [catfill_sft500_fill_*, catfill_sft500_vlmeval_*, catfill_sft500_poperescore_*]
+          - iteration: 500
+            globs: [catfill_sft500_txt_text_*, catfill_sft500_mgsmfix_text_*, catfill_sft500_vid_vision_*, catfill_sft500_vidfill_vision_*, catfill_sft500_nextqa8_vision_*, catfill_sft500_nextqa8fill_vision_*]
+          - iteration: 1500   # image category fill
+            priority_globs: [qp_sft1500_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_sft1500_stem_*, catfill_sft1500_docsp_*, catfill_sft1500_docx_*, catfill_sft1500_vlmeval_*, catfill_sft1500_poperescore_*]
+          - iteration: 1500
+            globs: [catfill_sft1500_txt_text_*, catfill_sft1500_mgsmfix_text_*, catfill_sft1500_vid_vision_*, catfill_sft1500_nextqa8_vision_*, catfill_sft1500_nextqa8fill_vision_*]
+          - iteration: 5500   # image category fill
+            priority_globs: [qp_sft5500_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_sft5500_stem_*, catfill_sft5500_docsp_*, catfill_sft5500_docx_*, catfill_sft5500_vlmeval_*, catfill_sft5500_poperescore_*]
+          - iteration: 5500
+            globs: [catfill_sft5500_txt_text_*, catfill_sft5500_mgsmfix_text_*, catfill_sft5500_mgsmfix2_text_*, catfill_sft5500_vid_vision_*, catfill_sft5500_nextqa8_vision_*, catfill_sft5500_nextqa8fill_vision_*]
+          - iteration: 12500   # image category fill
+            priority_globs: [qp_sft12500_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_sft12500_stem_*, catfill_sft12500_docsp_*, catfill_sft12500_docx_*, catfill_sft12500_vlmeval_*, catfill_sft12500_poperescore_*]
+          - iteration: 12500
+            globs: [catfill_sft12500_txt_text_*, catfill_sft12500_mgsmfix_text_*, catfill_sft12500_vid_vision_*, catfill_sft12500_vidfill_vision_*, catfill_sft12500_nextqa8_vision_*]
+          - iteration: 15000   # image category fill
+            priority_globs: [qp_sft15000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_sft15000_stem_*, catfill_sft15000_docsp_*, catfill_sft15000_docx_*, catfill_sft15000_vlmeval_*, catfill_sft15000_poperescore_*]
+          - iteration: 15000
+            globs: [catfill_sft15000_txt_text_*, catfill_sft15000_mgsmfix_text_*, catfill_sft15000_vid_vision_*, catfill_sft15000_vidfill_vision_*, catfill_sft15000_nextqa8_vision_*]
+          - iteration: 18615   # image category fill
+            priority_globs: [qp_sft18615_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_sft18615_stem_*, catfill_sft18615_docsp_*, catfill_sft18615_docx_*, catfill_sft18615_vlmeval_*, catfill_sft18615_poperescore_*]
+          - iteration: 18615
+            globs: [catfill_sft18615_txt_text_*, catfill_sft18615_mgsmfix_text_*, catfill_sft18615_mgsmfix2_text_*, catfill_sft18615_vid_vision_*, catfill_sft18615_vidfill_vision_*, catfill_sft18615_nextqa8_vision_*]
+          - iteration: 18615    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 56.5 -> 58.9; clean-item answers 104/114 identical.
+            priority_globs: [sft18615_vimul16esfix_vision_20261112_2159]
+      # 2026-10-27: iter 1500 / 5500 re-evaluated on today's harness, for the matched-% comparison with
+      # eurovl-qwen3-quokka/sft. Video on the native `eurovl_video` path (training frame sampler + <t seconds>
+      # timestamps; sft-full-mix's own video points are 16 bare frames), RefCOCO on the fixed task
+      # (3544afe87: no q75 re-encode), MEGA-Bench Coding (never run on this run before). The original
+      # exports were deleted; both are re-exports from the Megatron checkpoints with the original
+      # preprocessor_config (no image floor); AI2D re-run reproduces the old score (53.1 vs 52.9).
+      - id: sft-full-mix-native-video
+        label: SFT · full mixture · re-eval (native video, fixed RefCOCO)
+        hypothesis: >-
+          Same checkpoints as sft-full-mix, re-scored where today's harness differs: video in the
+          training format, RefCOCO without the JPEG q75 re-encode. Compare video/RefCOCO against
+          eurovl-qwen3-quokka/sft on THIS run, not on sft-full-mix.
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 1500
+            globs: [sft1500_native_mvbvidcore_re_vision_*, sft1500_native_vidextra_re_vision_*,
+                    sft1500re_mmvustrict_rescore_vision, rerun_sft1500re_refcocoai2d_vision_*,
+                    megabench_coding_sft1500re_vision_*]
+          - iteration: 5500
+            globs: [sft5500_native_mvbench_vision_*, sft5500_native_vidcore_vision_*, sft5500_native_vidextra_vision_*,
+                    sft5500re_mmvustrict_rescore_vision, rerun_sft5500re_refcocoai2d_vision_*,
+                    megabench_coding_sft5500re_vision_*]
+          - iteration: 12500   # 2026-10-29 re-export; no fixed-task RefCOCO re-run at this iteration
+            globs: [sft12500_native_mvbvidcore_vision_*, sft12500_native_vidextra_vision_*,
+                    sft12500re_mmvustrict_rescore_vision, megabench_coding_sft12500re_vision_*,
+                    sft12500re_mantisinter_vision_*]
+          - iteration: 15000   # 2026-10-29 re-export; no fixed-task RefCOCO re-run at this iteration
+            globs: [sft15000_native_mvbvidcore_vision_*, sft15000_native_vidextra_vision_*,
+                    sft15000re_mmvustrict_rescore_vision, megabench_coding_sft15000re_vision_*,
+                    sft15000re_mantisinter_vision_*]
+      - id: sft-full-mix-soup
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · soup of iter 17000–18615
+        hypothesis: >-
+          Uniform weight average of the five checkpoints iter_17000, 17500, 18000, 18500, 18615
+          (sanity_check/soup/average_safetensors.py). Same eval groups as iter_18615.
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 18615
+            globs: [sftsoup17k-18615_vision_*, sftsoup17k-18615_doc_*, sftsoup17k-18615_almbench_*,
+                    sftsoup17k-18615_vimul16_*,
+                    # Text track on the LM extracted from the soup. This is the RELEASE CANDIDATE's
+                    # text standing: every one of the 8 benchmarks lands within the ~1.5-pt noise
+                    # floor of plain iter_18615, largest move MATH-500 +1.20. Measured, not assumed --
+                    # souping had never been text-evaluated before 2026-10-13.
+                    eurovl_sftsoup17k-18615_lm_text_*, textfix_soup17k-18615_text_*]
+          - iteration: 18615   # category fill: text suites
+            globs: [catfill_soup17k-18615_txt_text_*, catfill_soup17k-18615_mgsmfix_text_*, catfill_soup17k-18615_mgsmfix2_text_*]
+      - id: sft-full-mix-res8192
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · iter 18615 @ 8192-patch cap
+        hypothesis: >-
+          iter_18615 weights with in_token_limit 8192 (2,048 LLM tokens per image) at inference only.
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 18615
+            globs: [sft18615_res8192_vision_*]
+      - id: sft-full-mix-soup-res8192
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · soup of iter 17000–18615 @ 8192-patch cap (release candidate)
+        hypothesis: >-
+          The proposed release: uniform soup of iter_17000/17500/18000/18500/18615 (SOUP.json, 0.2 each)
+          served with in_token_limit 8192. Weights are the soup's (same inode); only preprocessor_config
+          differs. Compare against sft-full-mix-soup (cap held at 4096) and sft-full-mix-res8192 (soup off).
+        parent: eurovl-qwen3/sft-full-mix
+        status: running
+        discover: auto
+        legacy_checkpoints:
+          # Text is the SOUP's own run, reused on purpose: in_token_limit only changes image
+          # preprocessing and text evals feed the extracted LM no image, so the computation is
+          # identical -- re-running it would only re-measure harness noise.
+          - iteration: 18615
+            globs: [eurovl_sftsoup17k-18615_lm_text_*, textfix_soup17k-18615_text_*,
+                    catfill_soup17k-18615_txt_text_*, catfill_soup17k-18615_mgsmfix_text_*, catfill_soup17k-18615_mgsmfix2_text_*]
+          - iteration: 18615   # category fill: video suites
+            globs: [catfill_soup17k-18615-res8192_vid_vision_*, catfill_soup17k-18615-res8192_nextqa8_vision_*]
+          - iteration: 18615   # image category fill
+            globs: [catfill_soup8192_stem_*, catfill_soup8192_docsp_*, catfill_soup8192_docx_*, catfill_soup8192_vlmeval_*, catfill_soup8192_poperescore_*]
+      - id: sft-full-mix-res16384
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · iter 18615 @ 16384-patch cap
+        hypothesis: >-
+          iter_18615 weights with in_token_limit 16384 (4,096 LLM tokens per image) at inference only.
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 18615
+            globs: [sft18615_res16384_vision_*]
+      # Soup window sweep (2026-10-12): same recipe as sft-full-mix-soup with a narrower and a wider
+      # window, to pick the merge rule. ALM-Bench / ViMUL were only run for the 5-checkpoint soup.
+      - id: sft-full-mix-soup3
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · soup of iter 18000–18615 (3 ckpts)
+        hypothesis: Uniform mean of iter_18000, 18500, 18615 (615 iterations spanned).
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 18615
+            globs: [sftsoup18k-18615_vision_*, sftsoup18k-18615_doc_*]
+      - id: sft-full-mix-soup10
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: SFT · soup of iter 14500–18615 (10 ckpts)
+        hypothesis: Uniform mean of every 500-iteration checkpoint from iter_14500 to 18615 (4,115 iterations spanned).
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 18615
+            globs: [sftsoup14k5-18615_vision_*, sftsoup14k5-18615_doc_*]
+
+      # Mixture-ablation anneal pilot (2026-10-12): 500 iterations from iter_18615, weights only,
+      # LR 5e-6 linear to 0, GBS 1024, 16 nodes. Each arm puts 50% of samples on one category group
+      # (sanity_check/anneal/make_arm_mixture.py); the control anneals on the unchanged mixture and is
+      # the ONLY valid comparison for the arms. Iteration is the anneal step (500), not an SFT step.
+      - id: anneal-control
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: Anneal · control (unchanged mixture)
+        hypothesis: 500-iteration anneal from iter_18615 on the production mixture; baseline for the arms.
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 500
+            globs: [anneal_control_it500_vision_*, anneal_control_it500_doc_*]
+      - id: anneal-math
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: Anneal · 50% math
+        hypothesis: image/math + multiimage/math at 50% of samples (r=4, rest scaled to 0.025).
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 500
+            globs: [anneal_math_it500_vision_*, anneal_math_it500_doc_*]
+      - id: anneal-doc
+        publish_traces: false   # 2026-10-30: trace bundle dropped to fit the 256 MB artifact cap; scores stay
+        label: Anneal · 50% document/OCR
+        hypothesis: image/ocr + image/doc + multiimage/doc at 50% of samples (r=4, rest scaled to 0.61).
+        parent: eurovl-qwen3/sft-full-mix
+        status: evaluated
+        checkpoints:
+          - iteration: 500
+            globs: [anneal_doc_it500_vision_*, anneal_doc_it500_doc_*]
+
+  # Quokka (2026-10-26): the next full SFT, same Qwen3 backbone, new mixture and data treatment. A family of
+  # its own so it is a separate model in the dashboard's picker, never points on sft-full-mix's line.
+  - id: eurovl-qwen3-quokka
+    label: EuroVL · Qwen3 · Quokka
+    backbone: {llm: Qwen3-1.7B, vision: MoonViT-SO-400M, vocab: 151936, mrope: interleaved}
+    runs:
+      - id: sft
+        label: SFT · Quokka mixture
+        hypothesis: >-
+          Quokka mixture (197.5B weighted tokens/epoch vs 156.2B: EuroVideo, KIE/EUR-Lex, ImgCode, A-arms),
+          64 nodes, 24546 iters (1 epoch), train-only JPEG augmentation, 336-patch image floor
+          (min_token_limit). Iteration 2000 = 8.1% of training (matches sft-full-mix 1500), 7000 = 28.5%
+          (matches 5500), 16000 = 65.2% (matches 12500), 20000 = 81.5% (matches 15000). Video on the native path; compare video/RefCOCO with sft-full-mix-native-video.
+        parent: eurovl-qwen3/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_quokka
+        recipe: qwen3_euro_vl_2b_sft_config
+        train_iters: 24546
+        # Drawn faintly behind this run's trends at the same % of training. Video, RefCOCO and MEGA-Bench
+        # come only from the re-eval run (same harness as Quokka), never from sft-full-mix's 16-frame runs.
+        compare_to: {run: eurovl-qwen3/sft-full-mix, override: eurovl-qwen3/sft-full-mix-native-video}
+        status: running
+        checkpoints:
+          - iteration: 1000
+            priority_globs: [textfix_quokka1000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka1000_vision_vision_*, quokka1000_almbench_vision_*, quokka1000_doc_vision_*, quokka1000_embmuir_vision_*, quokka1000_refcocofixed_vision_*, quokka1000_native_mvbvidcore_vision_*, quokka1000_native_vidextra_vision_*, quokka1000_mmvustrict_rescore_vision, quokka1000_poperescore_vision, quokka1000_ccocrnozh_vision, megabench_coding_quokka1000_vision_*, eurovl_quokka1000_lm_text_*, textfix_quokka1000_text_*, quokka1000_mantisinter_vision_*]
+          - iteration: 1000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka1000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka1000_stem_vision_*, catfill_quokka1000_docsp_vision_*, catfill_quokka1000_docx_vision_*, catfill_quokka1000_vlmeval_vlmevalkit_*, catfill_quokka1000_txt_text_*]
+          - iteration: 2000
+            priority_globs: [textfix_quokka2000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka2000_vision_vision_*, quokka2000_almbench_vision_*, quokka2000_doc_vision_*,
+                    quokka2000_embmuir_vision_*, quokka2000_refcocofixed_vision_*,
+                    quokka2000_native_mvbench_vision_*, quokka2000_native_vidcore_vision_*,
+                    quokka2000_native_vidextra_vision_*, quokka2000_mmvustrict_rescore_vision,
+                    quokka2000_poperescore_vision, quokka2000_ccocrnozh_vision, megabench_coding_quokka2000_vision_*,
+                    eurovl_quokka2000_lm_text_*, textfix_quokka2000_text_*, quokka2000_mantisinter_vision_*]
+          - iteration: 2000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka2000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka2000_stem_vision_*, catfill_quokka2000_docsp_vision_*, catfill_quokka2000_docx_vision_*,
+                    catfill_quokka2000_vlmeval_vlmevalkit_*, catfill_quokka2000_txt_text_*]
+          - iteration: 2000   # long-video gate vs CAP (2026-10-31): Video-MME medium/long + LVBench, 64 frames
+            globs: [quokka2000_native_longvid_vision_*, quokka2000_native_lvbench_vision_*]
+          - iteration: 7000
+            priority_globs: [textfix_quokka7000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka7000_vision_vision_*, quokka7000_almbench_vision_*, quokka7000_doc_vision_*,
+                    quokka7000_embmuir_vision_*, quokka7000_refcocofixed_vision_*,
+                    quokka7000_native_mvbench_vision_*, quokka7000_native_vidcore_vision_*,
+                    quokka7000_native_vidextra_vision_*, quokka7000_mmvustrict_rescore_vision,
+                    quokka7000_poperescore_vision, quokka7000_ccocrnozh_vision,
+                    megabench_coding_quokka7000_vision_*,
+                    eurovl_quokka7000_lm_text_*, textfix_quokka7000_text_*, quokka7000_mantisinter_vision_*]
+          - iteration: 7000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka7000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka7000_stem_vision_*, catfill_quokka7000_docsp_vision_*, catfill_quokka7000_docx_vision_*,
+                    catfill_quokka7000_vlmeval_vlmevalkit_*, catfill_quokka7000_txt_text_*]
+          - iteration: 7000   # long-video gate vs CAP (2026-10-31): Video-MME medium/long + LVBench, 64 frames
+            globs: [quokka7000_native_longvid_vision_*, quokka7000_native_lvbench_vision_*]
+          - iteration: 16000
+            priority_globs: [textfix_quokka16000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka16000_vision_vision_*, quokka16000_almbench_vision_*, quokka16000_doc_vision_*, quokka16000_embmuir_vision_*, quokka16000_refcocofixed_vision_*, quokka16000_native_mvbvidcore_vision_*, quokka16000_native_vidextra_vision_*, quokka16000_mmvustrict_rescore_vision, quokka16000_poperescore_vision, quokka16000_ccocrnozh_vision, megabench_coding_quokka16000_vision_*, eurovl_quokka16000_lm_text_*, textfix_quokka16000_text_*, quokka16000_mantisinter_vision_*]
+          - iteration: 16000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka16000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka16000_stem_vision_*, catfill_quokka16000_docsp_vision_*, catfill_quokka16000_docx_vision_*, catfill_quokka16000_vlmeval_vlmevalkit_*, catfill_quokka16000_txt_text_*]
+          - iteration: 20000
+            priority_globs: [textfix_quokka20000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka20000_vision_vision_*, quokka20000_almbench_vision_*, quokka20000_doc_vision_*, quokka20000_embmuir_vision_*, quokka20000_refcocofixed_vision_*, quokka20000_native_mvbvidcore_vision_*, quokka20000_native_vidextra_vision_*, quokka20000_mmvustrict_rescore_vision, quokka20000_poperescore_vision, quokka20000_ccocrnozh_vision, megabench_coding_quokka20000_vision_*, eurovl_quokka20000_lm_text_*, textfix_quokka20000_text_*, quokka20000_mantisinter_vision_*]
+          - iteration: 20000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka20000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka20000_stem_vision_*, catfill_quokka20000_docsp_vision_*, catfill_quokka20000_docx_vision_*, catfill_quokka20000_vlmeval_vlmevalkit_*, catfill_quokka20000_txt_text_*]
+          - iteration: 24546
+            priority_globs: [textfix_quokka24546_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [quokka24546_vision_vision_*, quokka24546_almbench_vision_*, quokka24546_doc_vision_*, quokka24546_embmuir_vision_*, quokka24546_refcocofixed_vision_*, quokka24546_native_mvbvidcore_vision_*, quokka24546_native_vidextra_vision_*, quokka24546_mmvustrict_rescore_vision, quokka24546_poperescore_vision, quokka24546_ccocrnozh_vision, megabench_coding_quokka24546_vision_*, eurovl_quokka24546_lm_text_*, textfix_quokka24546_text_*, quokka24546_mantisinter_vision_*]
+          - iteration: 24546   # category fill suites (catfill_* tags)
+            priority_globs: [qp_quokka24546_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_quokka24546_stem_vision_*, catfill_quokka24546_docsp_vision_*, catfill_quokka24546_docx_vision_*, catfill_quokka24546_vlmeval_vlmevalkit_*, catfill_quokka24546_txt_text_*]
+          - iteration: 24546   # EU-multilingual set (2026-10-31): CVQA/SMPQA/xGQA, WMT24++ and MMLU-ProX (re-scored)
+            globs: [quokka24546_multiling_vision_*, quokka24546_kaleidolenientde_vision, quokka24546_multiling_text_*, quokka24546_mmluproxlenv2_text, quokka24546_includepfx_text_*]
+          - iteration: 24546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 63.6 -> 64.0; clean-item answers 114/114 identical.
+            priority_globs: [quokka24546_native_vimulesfix_vision_20261112_2201]
+          - iteration: 24546   # long video (run 2026-11-07, wired 2026-11-08): Video-MME medium/long + LVBench, default 64 frames at 1 fps.
+            # Not the *_longvid_tt96f1fps / tt128f1fps dirs: those are frame-budget tests, not the default setting.
+            globs: [quokka24546_native_longvid_vision_*]
+          - iteration: 24546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [quokka24546_ocrv2en_merged_vision]
+      - id: sft-cap
+        label: SFT · Quokka + CAP video pooling
+        hypothesis: >-
+          Quokka recipe and mixture from the same PA checkpoint, with CornerAttentionPool on video only (3x3 attention
+          pooling of raw MoonViT patches, 378-px frame floor, 64 frames; ~1.9x pixels per frame, -14% video tokens).
+          Images take the unchanged 2x2 path, so image and text deltas against Quokka at the same iteration are
+          training-trajectory noise. Stopped at 7295 (2026-11-02), later resumed and trained to 24546 (tracker
+          2026-11-06); 24546 has the full suite (2026-11-07). At 2000/7000 the owner trimmed the image suite: no STEM/doc
+          category fills at either iteration, no VLMEvalKit fill at 7000, no POPE/CC-OCR re-scores. Long-video gate
+          incomplete there: the CAP serving path hung, so 7000 has Video-MME long only and neither has LVBench.
+        parent: eurovl-qwen3/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_quokka_cap
+        recipe: qwen3_euro_vl_2b_sft_config
+        train_iters: 24546
+        compare_to: {run: eurovl-qwen3-quokka/sft}
+        status: stopped
+        checkpoints:
+          - iteration: 2000
+            priority_globs: [textfix_quokkacap2000_text_*, qp_quokkacap2000_vlmeval_vlmevalkit_*]
+            globs: [quokkacap2000_vision_vision_*, quokkacap2000_almbench_vision_*, quokkacap2000_doc_vision_*,
+                    quokkacap2000_embmuir_vision_*, quokkacap2000_refcocofixed_vision_*, quokkacap2000_native_mvbvidcore_vision_*,
+                    quokkacap2000_native_vidextra_vision_*, quokkacap2000_mmvustrict_rescore_vision,
+                    megabench_coding_quokkacap2000_vision_*, eurovl_quokkacap2000_lm_text_*, textfix_quokkacap2000_text_*,
+                    quokkacap2000_mantisinter_vision_*, catfill_quokkacap2000_vlmeval_vlmevalkit_*, catfill_quokkacap2000_txt_text_*,
+                    quokkacap2000_native_longvid_vision_*]
+          - iteration: 7000
+            priority_globs: [textfix_quokkacap7000_text_*]
+            globs: [quokkacap7000_vision_vision_*, quokkacap7000_almbench_vision_*, quokkacap7000_doc_vision_*,
+                    quokkacap7000_embmuir_vision_*, quokkacap7000_refcocofixed_vision_*, quokkacap7000_native_mvbvidcore_vision_*,
+                    quokkacap7000_native_vidextra_vision_*, quokkacap7000_mmvustrict_rescore_vision,
+                    megabench_coding_quokkacap7000_vision_*, eurovl_quokkacap7000_lm_text_*, textfix_quokkacap7000_text_*,
+                    quokkacap7000_mantisinter_vision_*, catfill_quokkacap7000_txt_text_*,
+                    quokkacap7000_native_longvid_vision_*]
+          # Final checkpoint (suite run 2026-11-07, wired 2026-11-08). Long video is the default 64-frame run, not the
+          # *_longvid_tt74f/tt96f/tt128f frame-budget tests.
+          - iteration: 24546
+            priority_globs: [textfix_quokkacap24546_text_*, qp_quokkacap24546_vlmeval_vlmevalkit_*]
+            globs: [quokkacap24546_vision_vision_*, quokkacap24546_almbench_vision_*, quokkacap24546_doc_vision_*, quokkacap24546_embmuir_vision_*, quokkacap24546_refcocofixed_vision_*, quokkacap24546_native_mvbvidcore_vision_*, quokkacap24546_native_vidextra_vision_*, quokkacap24546_native_longvid_vision_*, quokkacap24546_mmvustrict_rescore_vision, quokkacap24546_poperescore_vision, quokkacap24546_ccocrnozh_vision, megabench_coding_quokkacap24546_vision_*, eurovl_quokkacap24546_lm_text_*, textfix_quokkacap24546_text_*, quokkacap24546_mantisinter_vision_*]
+          - iteration: 24546   # category fill suites (catfill_* tags)
+            globs: [catfill_quokkacap24546_stem_vision_*, catfill_quokkacap24546_docsp_vision_*, catfill_quokkacap24546_docx_vision_*, catfill_quokkacap24546_vlmeval_vlmevalkit_*, catfill_quokkacap24546_txt_text_*]
+          - iteration: 24546   # EU-multilingual set
+            globs: [quokkacap24546_multiling_vision_*, quokkacap24546_kaleidolenientde_vision, quokkacap24546_multiling_text_*, quokkacap24546_mmluproxlenv2_text, quokkacap24546_includepfx_text_*]
+          - iteration: 24546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 65.0 -> 65.4; clean-item answers 114/114 identical.
+            priority_globs: [quokkacap24546_native_vimulesfix_vision_20261112_2201]
+          - iteration: 24546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [quokkacap24546_ocrv2en_merged_vision]
+
+  # WOMBAT (2026-11-02): Qwen3 SFT on the repaired Quokka mixture + 14 OCR/doc sets + Qwen3.5-397B text answers
+  # (mixture_wombat.yaml), 28,546 iters, 128 nodes. 2000/8000/16000 have the text track only (owner: text first).
+  - id: eurovl-qwen3-wombat
+    label: EuroVL · Qwen3 · WOMBAT
+    backbone: {llm: Qwen3-1.7B, vision: MoonViT-SO-400M, vocab: 151936, mrope: interleaved}
+    runs:
+      - id: sft
+        label: SFT · WOMBAT mixture
+        hypothesis: >-
+          Quokka recipe on the repaired mixture plus the A13 OCR/doc sets, with EuroBlocks text answers replaced prompt by
+          prompt by Qwen3.5-397B answers (~55% of text answer tokens, +11% text tokens). 28,546 iters (Quokka 24,546), so
+          the same step is earlier in its schedule: 19000 matches Quokka 16000, 23000 Quokka 20000, 28546 Quokka 24546.
+        parent: eurovl-qwen3/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_sft_full_wombat
+        recipe: qwen3_euro_vl_2b_sft_config
+        train_iters: 28546
+        compare_to: {run: eurovl-qwen3-quokka/sft}
+        status: evaluating
+        checkpoints:
+          - iteration: 2000
+            priority_globs: [textfix_wombat2000_text_*]
+            globs: [eurovl_wombat2000_lm_text_*, textfix_wombat2000_text_*, catfill_wombat2000_txt_text_*]
+          - iteration: 8000
+            priority_globs: [textfix_wombat8000_text_*]
+            globs: [eurovl_wombat8000_lm_text_*, textfix_wombat8000_text_*, catfill_wombat8000_txt_text_*]
+          - iteration: 16000
+            priority_globs: [textfix_wombat16000_text_*]
+            globs: [eurovl_wombat16000_lm_text_*, textfix_wombat16000_text_*, catfill_wombat16000_txt_text_*]
+          - iteration: 19000
+            priority_globs: [textfix_wombat19000_text_*]
+            globs: [wombat19000_vision_vision_*, wombat19000_almbench_vision_*, wombat19000_doc_vision_*, wombat19000_embmuir_vision_*,
+                    wombat19000_refcocofixed_vision_*, wombat19000_native_mvbvidcore_vision_*, wombat19000_native_vidextra_vision_*,
+                    wombat19000_mmvustrict_rescore_vision, wombat19000_poperescore_vision, wombat19000_ccocrnozh_vision,
+                    megabench_coding_wombat19000_vision_*, wombat19000_mantisinter_vision_*, eurovl_wombat19000_lm_text_*, textfix_wombat19000_text_*, catfill_wombat19000_txt_text_*]
+          - iteration: 19000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_wombat19000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_wombat19000_stem_vision_*, catfill_wombat19000_docsp_vision_*, catfill_wombat19000_docx_vision_*,
+                    catfill_wombat19000_vlmeval_vlmevalkit_*]
+          - iteration: 19000   # EU-multilingual set
+            globs: [wombat19000_multiling_vision_*, wombat19000_kaleidolenientde_vision, wombat19000_multiling_text_*,
+                    wombat19000_mmluproxlenv2_text, wombat19000_includepfx_text_*]
+          - iteration: 23000
+            priority_globs: [textfix_wombat23000_text_*, qp_wombat23000_vlmeval_vlmevalkit_*]
+            globs: [wombat23000_vision_vision_*, wombat23000_almbench_vision_*, wombat23000_doc_vision_*, wombat23000_embmuir_vision_*, wombat23000_refcocofixed_vision_*, wombat23000_native_mvbvidcore_vision_*, wombat23000_native_vidextra_vision_*, megabench_coding_wombat23000_vision_*, wombat23000_mantisinter_vision_*, eurovl_wombat23000_lm_text_*, textfix_wombat23000_text_*, catfill_wombat23000_txt_text_*, wombat23000_poperescore_vision, wombat23000_mmvustrict_rescore_vision, wombat23000_ccocrnozh_vision, catfill_wombat23000_stem_vision_*, catfill_wombat23000_docsp_vision_*, catfill_wombat23000_docx_vision_*, catfill_wombat23000_vlmeval_vlmevalkit_*]
+          - iteration: 28546
+            priority_globs: [textfix_wombat28546_text_*, qp_wombat28546_vlmeval_vlmevalkit_*]
+            globs: [wombat28546_vision_vision_*, wombat28546_almbench_vision_*, wombat28546_doc_vision_*, wombat28546_embmuir_vision_*, wombat28546_refcocofixed_vision_*, wombat28546_native_mvbvidcore_vision_*, wombat28546_native_vidextra_vision_*, wombat28546_mmvustrict_rescore_vision, wombat28546_poperescore_vision, wombat28546_ccocrnozh_vision, megabench_coding_wombat28546_vision_*, wombat28546_mantisinter_vision_*, eurovl_wombat28546_lm_text_*, textfix_wombat28546_text_*, catfill_wombat28546_txt_text_*, catfill_wombat28546_stem_vision_*, catfill_wombat28546_docsp_vision_*, catfill_wombat28546_docx_vision_*, catfill_wombat28546_vlmeval_vlmevalkit_*, wombat28546_multiling_vision_*, wombat28546_kaleidolenientde_vision, wombat28546_multiling_text_*, wombat28546_mmluproxlenv2_text, wombat28546_includepfx_text_*,
+                    wombat28546_native_longvid_vision_*]   # long video (2026-11-08): default 64 frames, as quokka24546 / the 9B
+          - iteration: 28546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 65.0 -> 64.5; clean-item answers 114/114 identical.
+            priority_globs: [wombat28546_native_vimulesfix_vision_20261112_2201]
+          - iteration: 2000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat2000_ocrv2en_merged_vision]
+          - iteration: 8000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat8000_ocrv2en_merged_vision]
+          - iteration: 16000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat16000_ocrv2en_merged_vision]
+          - iteration: 19000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat19000_ocrv2en_merged_vision]
+          - iteration: 23000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat23000_ocrv2en_merged_vision]
+          - iteration: 28546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [wombat28546_ocrv2en_merged_vision]
+      # Decoding variant (recovery R2.6, 2026-11-08): the same iter_28546 weights decoded with repetition_penalty 1.05
+      # (GEN_KWARGS) instead of plain greedy, CC-OCR multi-scene only. Its own run because a decoding change is not another
+      # point on the greedy curve. Run as 4 doc shards (SHARD_TASK), merged by recovery_evals/merge_ccocr_shards.py after
+      # every shard reproduced its stored score; the EN+EU score is rescore_cc_ocr_nozh.py on the merged file. The two 2B
+      # references got the same treatment (reference/qwen3-vl-2b-rep105, reference/qwen3.5-2b-rep105).
+      - id: sft-rep105
+        publish_traces: false
+        label: SFT · iter 28546 · rep 1.05
+        hypothesis: >-
+          iter_28546 decoded with repetition_penalty 1.05 to measure how much of the CC-OCR gap is repetition loops
+          rather than reading errors. CC-OCR only; greedy decoding stays the default row (eurovl-qwen3-wombat/sft).
+        parent: eurovl-qwen3-wombat/sft
+        status: evaluated
+        checkpoints:
+          - iteration: 28546
+            globs: [wombat28546_ccocrnozh_rep105_vision, wombat28546_ccocr_rep105_merged_vision]
+
+  # EuroVL-9B (2026-11-04): the Qwen3-8B backbone on the WOMBAT recipe and mixture (mixture_wombat.yaml, same schedule
+  # as the 2B WOMBAT: GBS 1024, seq 8192, 28,546 iters), TP=2. Exports: quokka_eval/export_eurovl9b_ckpt.sh + post_export_eurovl9b.sh
+  # (the 8B export is sharded); suite: quokka_eval/submit_eurovl9b.sh. Image runs use the 336-token image floor training uses
+  # (min_token_limit added to the served preprocessor 2026-11-07; tags *_min336); video and text runs are unaffected.
+  - id: eurovl-9b-wombat
+    label: EuroVL-9B · Qwen3-8B · WOMBAT
+    backbone: {llm: Qwen3-8B, vision: MoonViT-SO-400M, vocab: 151936, mrope: interleaved}
+    runs:
+      - id: sft
+        label: EuroVL-9B · SFT · WOMBAT mixture
+        size_class: 8b
+        hypothesis: >-
+          The 2B WOMBAT recipe and data on a Qwen3-8B backbone (8.64B parameters with MoonViT). Compared against
+          Qwen3-VL-8B-Instruct. Checkpoint 8000 is iter_0007687 (the last save before a job time limit), labelled 8000.
+        parent: eurovl-qwen3/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/qwen3_8b_sft_full_wombat
+        recipe: qwen3_euro_vl_8b_sft_config
+        train_iters: 28546
+        status: evaluating
+        checkpoints:
+          - iteration: 2000
+            priority_globs: [textfix_eurovl9b2000_text_*, qp_eurovl9b2000_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9b2000_min336_vision_vision_*, eurovl9b2000_min336_almbench_vision_*, eurovl9b2000_min336_doc_vision_*, eurovl9b2000_min336_embmuir_vision_*, eurovl9b2000_min336_refcocofixed_vision_*, eurovl9b2000_native_mvbvidcore_vision_*, eurovl9b2000_native_vidextra_vision_*, eurovl9b2000_native_longvid_vision_*, eurovl9b2000_mmvustrict_rescore_vision, eurovl9b2000_min336_poperescore_vision, eurovl9b2000_min336_ccocrnozh_vision, megabench_coding_eurovl9b2000_min336_vision_*, eurovl9b2000_min336_mantisinter_vision_*, eurovl_eurovl9b2000_lm_text_*, textfix_eurovl9b2000_text_*, catfill_eurovl9b2000_txt_text_*, catfill_eurovl9b2000_min336_stem_vision_*, catfill_eurovl9b2000_min336_docsp_vision_*, catfill_eurovl9b2000_min336_docx_vision_*, catfill_eurovl9b2000_min336_vlmeval_vlmevalkit_*, eurovl9b2000_min336_multiling_vision_*, eurovl9b2000_min336_kaleidolenientde_vision, eurovl9b2000_multiling_text_*, eurovl9b2000_mmluproxlenv2_text, eurovl9b2000_includepfx_text_*]
+          - iteration: 8000   # really iter_0007687
+            priority_globs: [textfix_eurovl9b8000_text_*, qp_eurovl9b8000_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9b8000_min336_vision_vision_*, eurovl9b8000_min336_almbench_vision_*, eurovl9b8000_min336_doc_vision_*, eurovl9b8000_min336_embmuir_vision_*, eurovl9b8000_min336_refcocofixed_vision_*, eurovl9b8000_native_mvbvidcore_vision_*, eurovl9b8000_native_vidextra_vision_*, eurovl9b8000_native_longvid_vision_*, eurovl9b8000_mmvustrict_rescore_vision, eurovl9b8000_min336_poperescore_vision, eurovl9b8000_min336_ccocrnozh_vision, megabench_coding_eurovl9b8000_min336_vision_*, eurovl9b8000_min336_mantisinter_vision_*, eurovl_eurovl9b8000_lm_text_*, textfix_eurovl9b8000_text_*, catfill_eurovl9b8000_txt_text_*, catfill_eurovl9b8000_min336_stem_vision_*, catfill_eurovl9b8000_min336_docsp_vision_*, catfill_eurovl9b8000_min336_docx_vision_*, catfill_eurovl9b8000_min336_vlmeval_vlmevalkit_*, eurovl9b8000_min336_multiling_vision_*, eurovl9b8000_min336_kaleidolenientde_vision, eurovl9b8000_multiling_text_*, eurovl9b8000_mmluproxlenv2_text, eurovl9b8000_includepfx_text_*]
+          - iteration: 20000
+            priority_globs: [textfix_eurovl9b20000_text_*, qp_eurovl9b20000_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9b20000_min336_vision_vision_*, eurovl9b20000_min336_almbench_vision_*, eurovl9b20000_min336_doc_vision_*, eurovl9b20000_min336_embmuir_vision_*, eurovl9b20000_min336_refcocofixed_vision_*, eurovl9b20000_native_mvbvidcore_vision_*, eurovl9b20000_native_vidextra_vision_*, eurovl9b20000_native_longvid_vision_*, eurovl9b20000_mmvustrict_rescore_vision, eurovl9b20000_min336_poperescore_vision, eurovl9b20000_min336_ccocrnozh_vision, megabench_coding_eurovl9b20000_min336_vision_*, eurovl9b20000_min336_mantisinter_vision_*, eurovl_eurovl9b20000_lm_text_*, textfix_eurovl9b20000_text_*, catfill_eurovl9b20000_txt_text_*, catfill_eurovl9b20000_min336_stem_vision_*, catfill_eurovl9b20000_min336_docsp_vision_*, catfill_eurovl9b20000_min336_docx_vision_*, catfill_eurovl9b20000_min336_vlmeval_vlmevalkit_*, eurovl9b20000_min336_multiling_vision_*, eurovl9b20000_min336_kaleidolenientde_vision, eurovl9b20000_multiling_text_*, eurovl9b20000_mmluproxlenv2_text, eurovl9b20000_includepfx_text_*]
+          # Final checkpoint, complete (59/59, 2026-11-08; recovery R3.2 jobs 2765169-84). qp_ vlmeval wins over catfill
+          # vlmeval where both have a benchmark; textfix wins for GSM8K (digit re-score).
+          - iteration: 28546
+            priority_globs: [textfix_eurovl9b28546_text_*, qp_eurovl9b28546_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9b28546_min336_vision_vision_*, eurovl9b28546_min336_almbench_vision_*, eurovl9b28546_min336_doc_vision_*, eurovl9b28546_min336_embmuir_vision_*, eurovl9b28546_min336_refcocofixed_vision_*, eurovl9b28546_native_mvbvidcore_vision_*, eurovl9b28546_native_vidextra_vision_*, eurovl9b28546_native_longvid_vision_*, eurovl9b28546_mmvustrict_rescore_vision, megabench_coding_eurovl9b28546_min336_vision_*, eurovl9b28546_min336_mantisinter_vision_*, eurovl_eurovl9b28546_lm_text_*, textfix_eurovl9b28546_text_*, catfill_eurovl9b28546_txt_text_*, catfill_eurovl9b28546_min336_stem_vision_*, eurovl9b28546_min336_poperescore_vision, catfill_eurovl9b28546_min336_docsp_vision_*, eurovl9b28546_min336_ccocrnozh_vision, catfill_eurovl9b28546_min336_docx_vision_*, catfill_eurovl9b28546_min336_vlmeval_vlmevalkit_*, eurovl9b28546_min336_multiling_vision_*, eurovl9b28546_min336_kaleidolenientde_vision, eurovl9b28546_multiling_text_*, eurovl9b28546_mmluproxlenv2_text, eurovl9b28546_includepfx_text_*]
+          - iteration: 28546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 69.2 -> 69.6; clean-item answers 114/114 identical.
+            priority_globs: [eurovl9b28546_native_vimulesfix_vision_20261112_2201]
+          - iteration: 2000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9b2000_ocrv2en_merged_vision]
+          - iteration: 8000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9b8000_ocrv2en_merged_vision]
+          - iteration: 20000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9b20000_ocrv2en_merged_vision]
+          - iteration: 28546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9b28546_ocrv2en_merged_vision]
+
+  # EuroVL on EuroLLM-9B (2026-11-06): EuroLLM-9B-Instruct-2512v2 backbone, PA eurollm_9b_pa iter 3720, SFT on
+  # mixture_eurollm9b.yaml (read-only pin of the 2026-11-05 mixture.yaml: original EuroBlocks text, + eurovl_d1_binding,
+  # NO Qwen3.5 teacher swap), 256 nodes, TP=2, 28,546 iters; still training. Same suite as the Qwen3-8B EuroVL-9B
+  # (336-token image floor, *_min336 tags; text on the extracted LM). VLMEvalKit needs enforce_eager for this backbone.
+  - id: eurovl-eurollm-9b
+    label: EuroVL-9B · EuroLLM-9B
+    backbone: {llm: EuroLLM-9B-Instruct-2512v2, vision: MoonViT-SO-400M, vocab: 128512, mrope: interleaved}
+    runs:
+      - id: sft
+        label: EuroVL-9B · EuroLLM-9B · SFT
+        size_class: 8b
+        hypothesis: >-
+          The EuroLLM-9B backbone on the current EuroVL mixture without the Qwen3.5 text-answer swap. Compared against
+          Qwen3-VL-8B-Instruct and the Qwen3-8B EuroVL-9B. Checkpoint 8000 is iter_0008000.
+        parent: eurovl-eurollm/pa-9b-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/eurollm_9b_sft_full
+        recipe: euro_vl_9b_sft_config
+        train_iters: 28546
+        status: training
+        checkpoints:
+          # Suite 2026-11-07/08 (wired 2026-11-08). No catfill VLMEvalKit fill: its WeMath job timed out and it feeds no
+          # dashboard benchmark; MMBench + HallusionBench come from the qp_ dir.
+          - iteration: 8000
+            priority_globs: [textfix_eurovl9beu8000_text_*, qp_eurovl9beu8000_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9beu8000_min336_vision_vision_*, eurovl9beu8000_min336_almbench_vision_*, eurovl9beu8000_min336_doc_vision_*, eurovl9beu8000_min336_embmuir_vision_*, eurovl9beu8000_min336_refcocofixed_vision_*, eurovl9beu8000_native_mvbvidcore_vision_*, eurovl9beu8000_native_vidextra_vision_*, eurovl9beu8000_native_longvid_vision_*, eurovl9beu8000_mmvustrict_rescore_vision, eurovl9beu8000_min336_poperescore_vision, eurovl9beu8000_min336_ccocrnozh_vision, megabench_coding_eurovl9beu8000_min336_vision_*, eurovl9beu8000_min336_mantisinter_vision_*, eurovl_eurovl9beu8000_lm_text_*, textfix_eurovl9beu8000_text_*, catfill_eurovl9beu8000_txt_text_*, catfill_eurovl9beu8000_min336_stem_vision_*, catfill_eurovl9beu8000_min336_docsp_vision_*, catfill_eurovl9beu8000_min336_docx_vision_*, eurovl9beu8000_min336_multiling_vision_*, eurovl9beu8000_min336_kaleidolenientde_vision, eurovl9beu8000_multiling_text_*, eurovl9beu8000_mmluproxlenv2_text, eurovl9beu8000_includepfx_text_*]
+          # Final checkpoint (2026-11-10, owner OK): suite 2796823-2796846, re-scores as 8000; --check 59/59.
+          - iteration: 28546
+            priority_globs: [textfix_eurovl9beu28546_text_*, qp_eurovl9beu28546_min336_vlmeval_vlmevalkit_*]
+            globs: [eurovl9beu28546_min336_vision_vision_*, eurovl9beu28546_min336_almbench_vision_*, eurovl9beu28546_min336_doc_vision_*, eurovl9beu28546_min336_embmuir_vision_*, eurovl9beu28546_min336_refcocofixed_vision_*, eurovl9beu28546_native_mvbvidcore_vision_*, eurovl9beu28546_native_vidextra_vision_*, eurovl9beu28546_native_longvid_vision_*, eurovl9beu28546_mmvustrict_rescore_vision, eurovl9beu28546_min336_poperescore_vision, eurovl9beu28546_min336_ccocrnozh_vision, megabench_coding_eurovl9beu28546_min336_vision_*, eurovl9beu28546_min336_mantisinter_vision_*, eurovl_eurovl9beu28546_lm_text_*, textfix_eurovl9beu28546_text_*, catfill_eurovl9beu28546_txt_text_*, catfill_eurovl9beu28546_min336_stem_vision_*, catfill_eurovl9beu28546_min336_docsp_vision_*, catfill_eurovl9beu28546_min336_docx_vision_*, eurovl9beu28546_min336_multiling_vision_*, eurovl9beu28546_min336_kaleidolenientde_vision, eurovl9beu28546_multiling_text_*, eurovl9beu28546_mmluproxlenv2_text, eurovl9beu28546_includepfx_text_*]
+          - iteration: 8000    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9beu8000_ocrv2en_merged_vision]
+          - iteration: 28546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurovl9beu28546_ocrv2en_merged_vision]
+          - iteration: 28546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 69.6 -> 70.6; clean-item answers 113/114 identical.
+            priority_globs: [eurovl9beu28546_native_vimulesfix_vision_20261112_2201]
+
+  # EuroLLM-Quokka (2026-10-28): the EuroLLM-1.7B backbone on the Quokka recipe and mixture, 24546 iters, 336-patch
+  # image floor added to its served preprocessor_config (QUOKKA_EVAL_HANDOFF.md section 3). Served at max_model_len
+  # 32768 (EuroLLM's config limit). HF-vs-vLLM parity checked with 64-token greedy decode on iter 2000.
+  - id: eurovl-eurollm-quokka
+    label: EuroVL · EuroLLM · Quokka
+    backbone: {llm: EuroLLM-1.7B-Instruct, vision: MoonViT-SO-400M, vocab: 128512, mrope: interleaved}
+    runs:
+      - id: sft
+        label: SFT · Quokka mixture (EuroLLM)
+        hypothesis: >-
+          Same recipe, mixture and data treatment as eurovl-qwen3-quokka/sft, EuroLLM-1.7B backbone instead of Qwen3-1.7B.
+          Iter 7000 answers 193 of 217 Mantis-Eval prompts with an empty string (no error; iter 2000 answers them),
+          so its Mantis score is a checkpoint behaviour, not a harness failure.
+        parent: eurovl-eurollm/pa-iter3720
+        train_dir: /e/scratch/e-ext-2025e01-100/viveiros1/euro_vl_runs/eurollm_sft_full_quokka
+        recipe: euro_vl_2b_sft_config
+        train_iters: 24546
+        status: running
+        checkpoints:
+          - iteration: 1000
+            priority_globs: [textfix_eurollm1000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm1000_vision_vision_*, eurollm1000_almbench_vision_*, eurollm1000_doc_vision_*, eurollm1000_embmuir_vision_*, eurollm1000_refcocofixed_vision_*, eurollm1000_native_mvbvidcore_vision_*, eurollm1000_native_vidextra_vision_*, eurollm1000_mmvustrict_rescore_vision, eurollm1000_poperescore_vision, eurollm1000_ccocrnozh_vision, megabench_coding_eurollm1000_vision_*, eurovl_eurollm1000_lm_text_*, textfix_eurollm1000_text_*, eurollm1000_mantisinter_vision_*]
+          - iteration: 1000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm1000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm1000_stem_vision_*, catfill_eurollm1000_docsp_vision_*, catfill_eurollm1000_docx_vision_*, catfill_eurollm1000_vlmeval_vlmevalkit_*, catfill_eurollm1000_txt_text_*]
+          - iteration: 2000
+            priority_globs: [textfix_eurollm2000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm2000_vision_vision_*, eurollm2000_almbench_vision_*, eurollm2000_doc_vision_*, eurollm2000_embmuir_vision_*, eurollm2000_refcocofixed_vision_*, eurollm2000_native_mvbvidcore_vision_*, eurollm2000_native_vidextra_vision_*, eurollm2000_mmvustrict_rescore_vision, eurollm2000_poperescore_vision, eurollm2000_ccocrnozh_vision, megabench_coding_eurollm2000_vision_*, eurovl_eurollm2000_lm_text_*, textfix_eurollm2000_text_*, eurollm2000_mantisinter_vision_*]
+          - iteration: 2000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm2000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm2000_stem_vision_*, catfill_eurollm2000_docsp_vision_*, catfill_eurollm2000_docx_vision_*, catfill_eurollm2000_vlmeval_vlmevalkit_*, catfill_eurollm2000_txt_text_*]
+          - iteration: 7000
+            priority_globs: [textfix_eurollm7000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm7000_vision_vision_*, eurollm7000_almbench_vision_*, eurollm7000_doc_vision_*, eurollm7000_embmuir_vision_*, eurollm7000_refcocofixed_vision_*, eurollm7000_native_mvbvidcore_vision_*, eurollm7000_native_vidextra_vision_*, eurollm7000_mmvustrict_rescore_vision, eurollm7000_poperescore_vision, eurollm7000_ccocrnozh_vision, megabench_coding_eurollm7000_vision_*, eurovl_eurollm7000_lm_text_*, textfix_eurollm7000_text_*, eurollm7000_mantisinter_vision_*]
+          - iteration: 7000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm7000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm7000_stem_vision_*, catfill_eurollm7000_docsp_vision_*, catfill_eurollm7000_docx_vision_*, catfill_eurollm7000_vlmeval_vlmevalkit_*, catfill_eurollm7000_txt_text_*]
+          - iteration: 16000
+            priority_globs: [textfix_eurollm16000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm16000_vision_vision_*, eurollm16000_almbench_vision_*, eurollm16000_doc_vision_*, eurollm16000_embmuir_vision_*, eurollm16000_refcocofixed_vision_*, eurollm16000_native_mvbvidcore_vision_*, eurollm16000_native_vidextra_vision_*, eurollm16000_mmvustrict_rescore_vision, eurollm16000_poperescore_vision, eurollm16000_ccocrnozh_vision, megabench_coding_eurollm16000_vision_*, eurovl_eurollm16000_lm_text_*, textfix_eurollm16000_text_*, eurollm16000_mantisinter_vision_*]
+          - iteration: 16000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm16000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm16000_stem_vision_*, catfill_eurollm16000_docsp_vision_*, catfill_eurollm16000_docx_vision_*, catfill_eurollm16000_vlmeval_vlmevalkit_*, catfill_eurollm16000_txt_text_*]
+          - iteration: 20000
+            priority_globs: [textfix_eurollm20000_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm20000_vision_vision_*, eurollm20000_almbench_vision_*, eurollm20000_doc_vision_*, eurollm20000_embmuir_vision_*, eurollm20000_refcocofixed_vision_*, eurollm20000_native_mvbvidcore_vision_*, eurollm20000_native_vidextra_vision_*, eurollm20000_mmvustrict_rescore_vision, eurollm20000_poperescore_vision, eurollm20000_ccocrnozh_vision, megabench_coding_eurollm20000_vision_*, eurovl_eurollm20000_lm_text_*, textfix_eurollm20000_text_*, eurollm20000_mantisinter_vision_*]
+          - iteration: 20000   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm20000_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm20000_stem_vision_*, catfill_eurollm20000_docsp_vision_*, catfill_eurollm20000_docx_vision_*, catfill_eurollm20000_vlmeval_vlmevalkit_*, catfill_eurollm20000_txt_text_*]
+          - iteration: 24546
+            priority_globs: [textfix_eurollm24546_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm24546_vision_vision_*, eurollm24546_almbench_vision_*, eurollm24546_doc_vision_*, eurollm24546_embmuir_vision_*, eurollm24546_refcocofixed_vision_*, eurollm24546_native_mvbvidcore_vision_*, eurollm24546_native_vidextra_vision_*, eurollm24546_mmvustrict_rescore_vision, eurollm24546_poperescore_vision, eurollm24546_ccocrnozh_vision, megabench_coding_eurollm24546_vision_*, eurovl_eurollm24546_lm_text_*, textfix_eurollm24546_text_*, eurollm24546_mantisinter_vision_*]
+          - iteration: 24546   # category fill suites (catfill_* tags)
+            priority_globs: [qp_eurollm24546_vlmeval_vlmevalkit_*]   # MMBench + HallusionBench with Qwen's prompt (use_custom_prompt), 2026-11-05
+            globs: [catfill_eurollm24546_stem_vision_*, catfill_eurollm24546_docsp_vision_*, catfill_eurollm24546_docx_vision_*, catfill_eurollm24546_vlmeval_vlmevalkit_*, catfill_eurollm24546_txt_text_*]
+          - iteration: 24546   # EU-multilingual set (2026-10-31): CVQA/SMPQA/xGQA, WMT24++ and MMLU-ProX (re-scored)
+            globs: [eurollm24546_multiling_vision_*, eurollm24546_kaleidolenientde_vision, eurollm24546_multiling_text_*, eurollm24546_mmluproxlenv2_text, eurollm24546_includepfx_text_*,
+                    eurollm24546_native_longvid_vision_*]   # long video (2026-11-08): default 64 frames, max_model_len 32768
+          - iteration: 24546    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [eurollm24546_ocrv2en_merged_vision]
+          - iteration: 24546    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 63.6 -> 64.0; clean-item answers 114/114 identical.
+            priority_globs: [eurollm24546_native_vimulesfix_vision_20261112_2201]
+
+  - id: eurovl-eurollm
+    label: EuroVL · EuroLLM backbone
+    backbone: {llm: EuroLLM-1.7B-Instruct, vision: MoonViT-SO-400M, vocab: 128512, mrope: interleaved}
+    runs: []                          # PA done (iter3720); no SFT evaluated yet
+
+  - id: eurovl-gemma
+    label: EuroVL · Gemma/Tower-Plus backbone
+    backbone: {llm: Tower-Plus-2B, vision: MoonViT-SO-400M}
+    runs: []                          # PA arm only so far
+
+  - id: reference
+    label: External reference models
+    runs:
+      - id: qwen3-vl-2b
+        label: Qwen3-VL-2B-Instruct
+        is_reference: true            # every other model is scored as a % of this one
+        checkpoints:
+          - iteration: null
+            # Video in the training format at the EuroVL-Quokka budget (2026-10-27): 1 fps, up to 64 frames,
+            # total_pixels 7130112, '<t seconds>' timestamps -- the like-for-like reference for every native-path
+            # EuroVL video run. Wins every video benchmark over the older 16-bare-frame dirs still globbed below
+            # (kept for history). MMVU is its first-letter re-score, as for every other model. The
+            # qwen3vl2b_vidnative* dirs are Qwen's own settings (2 fps, up to 768 frames), not comparable.
+            priority_globs: [qwen3vl2b_vidmatched_vision_*, qwen3vl2b_vidmatched_mmvustrict_rescore_vision]
+            globs: [qwen3vl2b_vidmatched_vision_*, qwen3vl2b_vidmatched_mmvustrict_rescore_vision,
+                    qwen3vl_2b_instruct_20260914_2217, qwen3vl_2b_instruct_vision_20260915_0301,
+                    # ALM-Bench: the SHUFFLED run. Our alm_bench_local task deterministically shuffles the
+                    # options (the dataset lists the correct answer first, so 96% of gold is letter A),
+                    # and every EuroVL run is scored that way. The unshuffled dirs read 67.7 / 65.4 and
+                    # are NOT comparable -- using one made EuroVL look like it beat the reference.
+                    qwen3vl_2b_almbench_shuffled_vision_*, qwen3vl2b_vimul16_matched_vision_*,
+                    qwen3vl_2b_instruct_stem_refcoco_full_vision_*,
+                    # ERQA lives only in the _default run; _short used max_new_tokens=16, which our
+                    # EuroVL ERQA runs did NOT, so _default is the comparable one.
+                    qwen3vl_2b_embodied_default_vision_*,
+                    # EmbSpatialBench exists only in the _short run, and there it IS comparable: every
+                    # EuroVL/Molmo/Tower embspatial run also used max_new_tokens=16 with the identical
+                    # prompt (68.5 vs 69.2 published). _short holds no ERQA, so the ERQA rule above holds.
+                    qwen3vl_2b_embodied_short_vision_*,
+                    # mmmu_val_local only exists here. Deliberately NOT *_mmmu_sampling_test_* (48.6,
+                    # sampling config) and NOT stem_refcoco_full's `mmmu_val` (44.7, different task id).
+                    qwen3vl_2b_instruct_mmmu_fixed_full_vision_*,
+                    # MUIRBench and MMVU reference runs. mmvu_mcq_local lives in the _video_ dir
+                    # (60.5 stock, 56.3 strict -- the dashboard reads the strict re-score in
+                    # catfill_qwen3vl_2b_mmvustrict_*); the _videommmu_ dir is Video-MMMU, a different
+                    # benchmark entirely.
+                    qwen3vl_2b_instruct_muirbench_interleaved_*, qwen3vl_2b_video_vision_*,
+                    # MVBench reference line, run sharded by subtask like the EuroVL ones (job 2287370):
+                    # all 20 leaves x 200 docs. Without it MVBench reads "no reference" and its paired
+                    # traces are skipped, because a pairing needs two distinct models.
+                    qwen3vl_2b_mvbench_bysubtask_vision_*,
+                    # MEGA-Bench Coding reference (job 2382546), same task, prompt and scorer as EuroVL's.
+                    megabench_coding_q3vl2b_vision_*,
+                    # Text track: Qwen3-VL-2B's EXTRACTED language model (text-only input makes
+                    # M-RoPE identical to 1D RoPE, so this is what the VLM computes on text). Named
+                    # exactly, not globbed: a `_limit20` sibling of the first dir exists, and the
+                    # humaneval dir also holds two dead 0.0 runs (humaneval_plus, hendrycks_math500)
+                    # under task keys the manifest never reads.
+                    qwen3vl_2b_instruct_lm_text_20260914_2313,         # mmlu, mmlu_pro, gpqa, ifeval, ifbench
+                    qwen3vl_2b_lm_math_coding_text_20261003_0047,       # gsm8k
+                    qwen3vl_2b_math_coding_instruct_text_20261003_0129, # humaneval_instruct
+                    qwen3vl_2b_aime_text_20261003_0245,                 # minerva_math500
+                    textfix_qwen3vl2b_text_20261013_2126]               # corrected gsm8k/math500 + prefixed MMLU/GPQA
+          - iteration: null    # category fill (video + text)
+            globs: [catfill_q3vl2b_txt_text_*, catfill_q3vl2b_mgsmfix_text_*, catfill_q3vl2b_vid_vision_*, catfill_q3vl2b_nextqa8_vision_*]
+          - iteration: null    # image category fill
+            globs: [qwen3vl_2b_instruct_visualpuzzles_fixed_full_vision_*, qwen3vl_2b_docunderstanding_vision_*, qwen3vl_2b_mtvqa_vision_*,
+                    catfill_qwen3vl_2b_new_*, catfill_qwen3vl_2b_cvb_*, catfill_qwen3vl_2b_mantis_*, catfill_qwen3vl_2b_greedy_vlmeval_*,
+                    catfill_qwen3vl_2b_poperescore_*,   # POPE re-scored first-word, no GPU (rescore_pope_local.py)
+                    catfill_qwen3vl_2b_mmvustrict_*,    # MMVU re-scored first-letter, no GPU (rescore_mmvu_strict.py)
+                    catfill_qwen3vl_2b_ccocrnozh_*,     # CC-OCR without Chinese subsets, no GPU (rescore_cc_ocr_nozh.py)
+                    qwen3vl2b_mantisinter_vision_*]     # Mantis-Eval with images at their <image> markers (2026-10-28)
+          - iteration: null    # EU-multilingual set (2026-10-31): CVQA/SMPQA/xGQA, WMT24++ and MMLU-ProX (re-scored) on the LM
+            globs: [qwen3vl2b_multiling_vision_*, qwen3vl2b_kaleidolenientde_vision, qwen3vl2b_multiling_text_*, qwen3vl2b_mmluproxlenv2_text, qwen3vl2b_includepfx_text_*]
+          # Long video (recovery R2.4, 2026-11-08): Video-MME medium/long + LVBench at the matched setting (qwen3vl_video, 1 fps,
+          # <=64 frames, total_pixels 7,130,112), greedy. The dir also holds Video-MME-with-subtitles and Charades no-leak
+          # tasks, which are not dashboard benchmarks. Published numbers use up to 2,048 frames (Video-MME 61.9, LVBench 47.4).
+          - iteration: null
+            globs: [qwen3vl2b_longvid_subs_vision_*]
+          - iteration: null    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 63.6 -> 63.6; clean-item answers 114/114 identical.
+            priority_globs: [qwen3vl2b_vimulesfix_vision_20261112_2159]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [qwen3vl_2b_ocrv2en_merged_vision]
+      - id: qwen3-vl-8b
+        label: Qwen3-VL-8B-Instruct
+        size_class: 8b
+        note: >-
+          Qwen/Qwen3-VL-8B-Instruct, the 8B/9B reference. Same settings as Qwen3-VL-2B-Instruct (lmms-eval vllm, greedy,
+          no max_model_len); video at the EuroVL-Quokka budget; text on the full VLM (text-only input). Full suite
+          ext_qwen3vl_8b_* (jobs 2671465-74, 2026-11-04, ext_models/submit_qwen3vl8b.sh). Sanity: DocVQA 96.0, OCRBench
+          90.0 vs published 96.1 / 89.6.
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen3vl_8b_img_core_vision_*, ext_qwen3vl_8b_img_reason_vision_*, ext_qwen3vl_8b_img_mixed_vision_*,
+                    ext_qwen3vl_8b_vidmatched_vision_*, ext_qwen3vl_8b_mmvustrict_rescore_vision, ext_qwen3vl_8b_poperescore_vision,
+                    ext_qwen3vl_8b_ccocrnozh_vision, megabench_coding_ext_qwen3vl_8b_vision_*, ext_qwen3vl_8b_mantisinter_vision_*,
+                    ext_qwen3vl_8b_txt_std_text_*, ext_qwen3vl_8b_txt_fix_text_*, ext_qwen3vl_8b_txt_cat_text_*,
+                    ext_qwen3vl_8b_vlmeval_vlmevalkit_*]
+          - iteration: null    # long video (recovery R2.4, 2026-11-08), same matched setting as reference/qwen3-vl-2b's
+            globs: [ext_qwen3vl_8b_longvid_subs_vision_*]
+          - iteration: null    # EU-multilingual set (2026-11-08, jobs 2769694-98), settings as reference/qwen3-vl-2b's
+            globs: [ext_qwen3vl_8b_multiling_vision_*, ext_qwen3vl_8b_kaleidolenientde_vision, ext_qwen3vl_8b_multiling_text_*,
+                    ext_qwen3vl_8b_mmluproxlenv2_text, ext_qwen3vl_8b_includepfx_text_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_qwen3vl_8b_ocrv2en_merged_vision]
+          - iteration: null    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 73.8 -> 73.4; clean-item answers 114/114 identical.
+            priority_globs: [ext_qwen3vl_8b_vimulesfix_vision_20261112_2159]
+      # Resolution variant (recovery R2.2, 2026-11-08): Qwen3-VL-8B with images capped at EuroVL's 1,024 LLM tokens, to
+      # separate resolution from model on documents. DocVQA + InfoVQA only (owner's choice). Same docs as img_core.
+      - id: qwen3-vl-8b-cap1024tok
+        label: Qwen3-VL-8B-Instruct @ 1,024-token image cap
+        size_class: 8b
+        publish_traces: false
+        note: >-
+          Qwen3-VL-8B-Instruct served with the image budget EuroVL uses: models/Qwen3-VL-8B-Instruct-cap1024tok (symlinked
+          weights, preprocessor longest_edge 1,048,576 px = 1,024 merged tokens), the same recipe as Qwen3.5-2B-cap1024tok.
+          Greedy, every other setting as reference/qwen3-vl-8b, same documents. DocVQA and InfoVQA only. Paired against
+          the default row: DocVQA -0.6 [-1.0, -0.2], InfoVQA -4.8 [-5.8, -3.9].
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen3vl_8b_cap1024tok_doc_vision_*]
+      # Qwen3.5-9B, non-thinking (owner, 2026-11-11: "this is the model we need to beat"). Full suite as qwen3-vl-8b.
+      - id: qwen3.5-9b
+        label: Qwen3.5-9B (non-thinking)
+        size_class: 8b
+        note: >-
+          Qwen/Qwen3.5-9B in its non-thinking mode (models/Qwen3.5-9B-nothink: the template closes an empty <think>
+          block), greedy, every setting as reference/qwen3-vl-8b (ext_models/submit_qwen35_9b.sh, jobs 2842615-32,
+          2026-11-11/12): video at the matched budget (qwen3vl_video, 1 fps, <=64 frames, timestamps); text on the full
+          model (hybrid Gated-DeltaNet/attention, no LM extraction). RefCOCO on the fixed task (original images), which
+          wins over the q75 RefCOCO in img_mixed.
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen35_9b_img_core_vision_*, ext_qwen35_9b_img_reason_vision_*, ext_qwen35_9b_img_mixed_vision_*,
+                    ext_qwen35_9b_vidmatched_vision_*, ext_qwen35_9b_mmvustrict_rescore_vision, ext_qwen35_9b_poperescore_vision,
+                    ext_qwen35_9b_ccocrnozh_vision, megabench_coding_ext_qwen35_9b_vision_*, ext_qwen35_9b_mantisinter_vision_*,
+                    ext_qwen35_9b_txt_std_text_*, ext_qwen35_9b_txt_fix_text_*, ext_qwen35_9b_txt_cat_text_*,
+                    # MMBench-EN + HallusionBench: VLMEvalKit Qwen3VLChat, greedy, exact_matching judge (as Qwen3-VL-8B)
+                    ext_qwen35_9b_vlmeval_vlmevalkit_*]
+          - iteration: null    # long video, same matched setting as reference/qwen3-vl-8b's
+            globs: [ext_qwen35_9b_longvid_subs_vision_*]
+          - iteration: null    # EU-multilingual set: CVQA/SMPQA/xGQA, Kaleidoscope (lenient, DE shuffled), WMT24++, MMLU-ProX (re-scored), INCLUDE
+            globs: [ext_qwen35_9b_multiling_vision_*, ext_qwen35_9b_kaleidolenientde_vision, ext_qwen35_9b_multiling_text_*,
+                    ext_qwen35_9b_mmluproxlenv2_text, ext_qwen35_9b_includepfx_text_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py)
+            globs: [ext_qwen35_9b_ocrv2en_merged_vision]
+          - iteration: null    # RefCOCO test-5 on the fixed task (grounding session, 2026-11-12): 87.5 vs 85.9 on the q75 task
+            priority_globs: [ext_qwen35_9b_refcocofixed_vision_20261112_0354]
+          - iteration: null    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 76.2 -> 76.2; clean-item answers 113/114 identical.
+            priority_globs: [ext_qwen35_9b_vimulesfix_vision_20261112_2159]
+      - id: qwen3-1.7b
+        label: Qwen3-1.7B (SFT backbone)
+        # Denominator for every text benchmark's % of reference. The VL reference cannot answer
+        # "what did multimodal SFT cost the LLM" -- it went through its own multimodal training.
+        is_text_reference: true
+        note: >-
+          The language model EuroVL's SFT run started from, evaluated as a plain LLM. Text only:
+          it has no vision tower, so every image/video benchmark is absent by construction. This is
+          the line that answers "did multimodal SFT damage the LLM", which the Qwen3-VL-2B reference
+          cannot -- that model went through its own multimodal training.
+        checkpoints:
+          - iteration: null
+            globs: [qwen3_1.7b_text_20260914_2314, qwen3_1p7b_math_code_text_20261003_1228,
+                    textfix_it0_text_*]   # 2026-10-13 corrected text: gsm8k/math500 @2048 tok, neutral-prefix MMLU/GPQA
+          - iteration: null    # category fill (text)
+            globs: [catfill_it0_txt_text_*, catfill_it0_mgsmfix_text_*]
+          - iteration: null    # EU-multilingual text (2026-10-31): WMT24++, MMLU-ProX (re-scored)
+            globs: [qwen3_17b_multiling_text_*, qwen3_17b_mmluproxlenv2_text, qwen3_17b_includepfx_text_*]
+      # 8B-class text reference (2026-11-08): run by this session for the text recovery work with exactly the Qwen3-1.7B
+      # handling (own HF chat template, enable_thinking=False, --apply_chat_template + fewshot_as_multiturn). NOT the
+      # qwen3_8b_eurotpl_* dirs: under EuroVL's template (no think block) Qwen3-8B thinks on every generative item.
+      - id: qwen3-8b
+        label: Qwen3-8B (SFT backbone, 8B)
+        size_class: 8b
+        publish_traces: false
+        note: >-
+          The language model the Qwen3-8B EuroVL-9B started from, evaluated as a plain LLM in non-thinking mode (its own
+          template closes an empty think block). Text only. Denominator for the 8B class's text % of reference. Its
+          log-likelihood MMLU (49.6) and unprefixed GPQA (23.9) are template artefacts, so the dashboard reads the
+          prefixed variants (MMLU 72.4, GPQA 36.2). GSM8K is the digit re-score (90.1), MMLU-ProX the lenient one.
+        checkpoints:
+          - iteration: null
+            priority_globs: [textfix_qwen3_8b_base_text_*]
+            globs: [eurovl_qwen3_8b_base_lm_text_*, textfix_qwen3_8b_base_text_*, qwen3_8b_base_multiling_text_*,
+                    qwen3_8b_base_mmluproxlenv2_text, qwen3_8b_base_includepfx_text_*,
+                    # Category fill (MBPP/MBPP+, Global-MMLU, Belebele) WITHOUT MGSM (owner, 2026-11-08). The raw dir
+                    # catfill_qwen3_8b_base_txt_text_20261108_1607 is not globbed: its MGSM is a stop-sequence artefact.
+                    # Qwen3-8B restates the question as "**Frage:**" / "**Pregunta:**" and the task's until
+                    # ['Frage:'] / ['Pregunta:'] cuts the reply to "**" (de 183/250, es 46/250; en/fr 0), giving de 20.4 and
+                    # es 59.2 vs ~75 on uncut replies. This derived copy drops the four mgsm_* tasks; every other task's
+                    # results and samples are the raw run's (samples symlinked). So MGSM EU-4 stays empty for Qwen3-8B.
+                    qwen3_8b_base_catfill_nomgsm_text]
+      - id: eurollm-9b
+        label: EuroLLM-9B-Instruct-2512v2 (SFT backbone, 9B)
+        size_class: 8b
+        publish_traces: false
+        note: >-
+          The language model eurovl-eurollm-9b started from, evaluated as a plain LLM with the same text jobs as its
+          checkpoints (jobs 2771856-60, 2026-11-08, max_model_len 16384). Text only. Its own template trims each turn,
+          the EuroVL LM export's does not: stored prompts are identical on GSM8K, MATH-500, GPQA, INCLUDE, Global-MMLU,
+          Belebele, WMT24++ and MGSM, and differ only by trailing newlines inside a turn on MMLU, MMLU-Pro, MMLU-ProX,
+          HumanEval and MBPP. GSM8K is the digit re-score, MMLU-ProX the lenient one. Text % of reference still divides
+          by Qwen3-8B, the 8B class's single text reference.
+        checkpoints:
+          - iteration: null
+            priority_globs: [textfix_eurollm_9b_base_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurovl_eurollm_9b_base_lm_text_*, textfix_eurollm_9b_base_text_*, eurollm_9b_base_multiling_text_*,
+                    eurollm_9b_base_mmluproxlenv2_text, eurollm_9b_base_includepfx_text_*,
+                    catfill_eurollm_9b_base_txt_text_*]
+      - id: eurollm-1.7b
+        label: EuroLLM-1.7B-Instruct-2512 (SFT backbone)
+        note: >-
+          The language model every EuroLLM-based EuroVL started from, evaluated as a plain LLM with the same
+          three text jobs as the EuroLLM-Quokka checkpoints. Text only: no vision tower, so every image/video
+          benchmark is absent by construction. Its chat template and token ids match the EuroLLM-Quokka LM
+          exports exactly. Text % of reference still divides by Qwen3-1.7B, the single text reference.
+        checkpoints:
+          - iteration: null
+            priority_globs: [textfix_eurollm17b_base_text_*]   # 2048-token MATH-500/GSM8K win over the default-length text run
+            globs: [eurollm17b_base_lm_text_*, textfix_eurollm17b_base_text_*]
+          - iteration: null    # category fill (text)
+            globs: [catfill_eurollm17b_base_txt_text_*]
+          - iteration: null    # EU-multilingual text (2026-10-31): WMT24++, MMLU-ProX (re-scored)
+            globs: [eurollm17b_multiling_text_*, eurollm17b_mmluproxlenv2_text, eurollm17b_includepfx_text_*]
+      - id: molmo2-4b
+        label: Molmo2-4B
+        note: >-
+          A capability ceiling for a ~4B open model, not size-matched (about 2x EuroVL-2B's parameters). Allen AI Molmo2-4B through our pipeline (lmms-eval vllm, greedy, our prompts) at the paper's 24 crops per image
+          (models/Molmo2-4B-c24; the shipped preprocessor says 8). MUIRBench and Mantis run at 8 crops to fit the
+          36,864-token context. Not run: RefCOCO (Molmo points, it does not draw boxes), MMBench/HallusionBench (our
+          VLMEvalKit class is Qwen-only), MEGA-Bench, video. Kaleidoscope uses a copy of Molmo's chat template that folds
+          the system message into the user turn (the stock one has no system role). ext_models/submit_molmo2.sh, 2026-11-08.
+        checkpoints:
+          - iteration: null
+            globs: [ext_molmo2_4b_c24_smoke_vision_*, ext_molmo2_4b_c24_img_core_vision_*, ext_molmo2_4b_c24_img_reason_vision_*,
+                    ext_molmo2_4b_c24_img_mixed_vision_*, ext_molmo2_4b_c24_multiling_vision_*, ext_molmo2_4b_c8_multi_vision_*,
+                    ext_molmo2_4b_c24_poperescore_vision, ext_molmo2_4b_c24_ccocrnozh_vision,
+                    ext_molmo2_4b_c24_kaleido_vision_*, ext_molmo2_4b_c24_kaleidolenientde_vision]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_molmo2_4b_ocrv2en_merged_vision]
+      - id: molmo2-8b
+        label: Molmo2-8B
+        size_class: 8b
+        note: >-
+          Allen AI Molmo2-8B through our pipeline (lmms-eval vllm, greedy, our prompts) at the paper's 24 crops per image
+          (models/Molmo2-8B-c24; the shipped preprocessor says 8). MUIRBench and Mantis run at 8 crops to fit the
+          36,864-token context. Not run: RefCOCO (Molmo points, it does not draw boxes), MMBench/HallusionBench (our
+          VLMEvalKit class is Qwen-only), MEGA-Bench, video. Kaleidoscope uses a copy of Molmo's chat template that folds
+          the system message into the user turn (the stock one has no system role). ext_models/submit_molmo2.sh, 2026-11-08.
+        checkpoints:
+          - iteration: null
+            globs: [ext_molmo2_8b_c24_smoke_vision_*, ext_molmo2_8b_c24_img_core_vision_*, ext_molmo2_8b_c24_img_reason_vision_*,
+                    ext_molmo2_8b_c24_img_mixed_vision_*, ext_molmo2_8b_c24_multiling_vision_*, ext_molmo2_8b_c8_multi_vision_*,
+                    ext_molmo2_8b_c24_poperescore_vision, ext_molmo2_8b_c24_ccocrnozh_vision,
+                    ext_molmo2_8b_c24_kaleido_vision_*, ext_molmo2_8b_c24_kaleidolenientde_vision]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_molmo2_8b_ocrv2en_merged_vision]
+
+      # 2026-10-22 external European models, image + text only (no video yet), Qwen3-VL-2B reference settings
+      # (submit_suite.sh / SUITE.md in /e/scratch/e-ext-2025e01-100/viveiros1/ext_models). Not run for them:
+      # MMBench-EN and HallusionBench (VLMEvalKit, Qwen-only class) and MEGA-Bench Coding (scorer executes model code).
+      - id: apertus-v1.5-8b
+        size_class: 8b
+        label: Apertus 1.5 8B
+        note: >-
+          swiss-ai/Apertus-v1.5-8B (final, charter-aligned). Our vLLM cannot load Apertus1p5, so it is served by
+          Swiss AI's release container (vLLM fork a601a9d, `--chat-template-content-format string`, thinking off, card
+          default system prompt) and evaluated through lmms-eval's OpenAI-compatible client; text tasks run lm-eval
+          (same commit) inside that container. Multi-image prompts' literal "<image>" is rewritten to "[image]"
+          (escape_image_tags) because its processor counts it as an image slot. The *_fix_* dirs re-ran every task
+          an earlier server OOM had damaged; newest dir per task wins. ~8B, so not size-matched to EuroVL.
+        checkpoints:
+          - iteration: null
+            globs: [ext_apertus8b_img_core_vision_*, ext_apertus8b_img_reason_vision_*, ext_apertus8b_img_mixed_vision_*,
+                    ext_apertus8b_fix_a_vision_*, ext_apertus8b_fix_b_vision_*, ext_apertus8b_fix_c_vision_*, ext_apertus8b_fix_d_vision_*,
+                    ext_apertus8b_fix_docvqa_vision_*, ext_apertus8b_fix_mantis_vision_*, ext_apertus8b_ccocrnozh_vision_*, ext_apertus8b_poperescore_vision_*,
+                    ext_apertus8b_txt_std_text_*, ext_apertus8b_txt_fix_text_*, ext_apertus8b_txt_cat_text_*,
+                    ext_apertus8b_fix_ifbench_text_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_apertus8b_ocrv2en_merged_vision]
+      - id: qwen3.5-2b
+        label: Qwen3.5-2B (non-thinking)
+        note: >-
+          Qwen/Qwen3.5-2B (natively multimodal, hybrid Gated-DeltaNet/attention backbone), evaluated 2026-10-30 in its
+          default non-thinking mode (template closes an empty <think> block), greedy, every setting as qwen3-vl-2b
+          (ext_models/submit_suite.sh + submit_qwen35.sh): video at the matched budget (qwen3vl_video, 1 fps, <=64
+          frames, timestamps); text on the full model (vLLM serves Qwen3_5 with text-only input; no LM extraction).
+          Sanity: OCRBench 86.8 here vs 85.4 published (non-thinking, sampled).
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen35_2b_img_core_vision_*, ext_qwen35_2b_img_reason_vision_*, ext_qwen35_2b_img_mixed_vision_*,
+                    ext_qwen35_2b_vidmatched_vision_*, ext_qwen35_2b_mmvustrict_rescore_vision, ext_qwen35_2b_poperescore_vision,
+                    ext_qwen35_2b_ccocrnozh_vision, megabench_coding_ext_qwen35_2b_vision_*, ext_qwen35_2b_mantisinter_vision_*,
+                    ext_qwen35_2b_txt_std_text_*, ext_qwen35_2b_txt_fix_text_*, ext_qwen35_2b_txt_cat_text_*,
+                    # MMBench-EN + HallusionBench: VLMEvalKit Qwen3VLChat, greedy, exact_matching judge (as Qwen3-VL-2B)
+                    ext_qwen35_2b_vlmeval_vlmevalkit_20261031_1010]
+          - iteration: null    # EU-multilingual set (run 2026-11-04, wired 2026-11-08): CVQA/SMPQA/xGQA, Kaleidoscope (lenient, DE shuffled), WMT24++, MMLU-ProX (re-scored), INCLUDE
+            globs: [ext_qwen35_2b_multiling_vision_*, ext_qwen35_2b_kaleidolenientde_vision, ext_qwen35_2b_multiling_text_*, ext_qwen35_2b_mmluproxlenv2_text, ext_qwen35_2b_includepfx_text_*]
+          - iteration: null    # long video (recovery R2.4, 2026-11-08), same matched setting as reference/qwen3-vl-2b's
+            globs: [ext_qwen35_2b_longvid_subs_vision_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_qwen35_2b_ocrv2en_merged_vision]
+          - iteration: null    # RefCOCO test-5 on the fixed task (original images, no JPEG q75 re-save; grounding session,
+            # 2026-11-12): wins over img_mixed's q75 RefCOCO. 81.5 vs 75.4 on the q75 task.
+            priority_globs: [ext_qwen35_2b_refcocofixed_vision_20261112_0349]
+          - iteration: null    # ViMUL Spanish on repaired text (A3, 2026-11-12): 100 of 214 questions were double-encoded
+            # UTF-8 in the release. Spanish 67.3 -> 68.7; clean-item answers 114/114 identical.
+            priority_globs: [ext_qwen35_2b_vimulesfix_vision_20261112_2159]
+      # Sampling variant (recovery R2.1, 2026-11-08): the model card's evaluation sampling instead of greedy.
+      - id: qwen3.5-2b-cardsamp
+        label: Qwen3.5-2B (non-thinking) · card sampling
+        publish_traces: false
+        note: >-
+          Qwen3.5-2B (non-thinking) on the reasoning set with the model card's sampling (temperature 0.7, top_p 0.8,
+          top_k 20, presence_penalty 1.5; all confirmed to reach vLLM), single seed. It does not close the gap to the
+          card: paired against greedy, MMMU val +4.4 [+1.6, +7.3], everything else within 0.8 points, still 15-24 below
+          the card on MMMU / MMStar / MathVista. The same items run away in both arms (MMMU 21%, MMMU-Pro standard 28%,
+          VisualPuzzles 32%). Greedy stays the primary reference line.
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen35_2b_cardsamp_reason_vision_*]
+      # Decoding variants (recovery R2.6, 2026-11-08): CC-OCR multi-scene decoded with repetition_penalty 1.05, as for
+      # eurovl-qwen3-wombat/sft-rep105 (4 doc shards, merged, every shard reproduced its stored score; EN+EU score from
+      # rescore_cc_ocr_nozh.py). Greedy stays the default row for both references.
+      - id: qwen3-vl-2b-rep105
+        label: Qwen3-VL-2B-Instruct · rep 1.05
+        publish_traces: false
+        note: >-
+          Qwen3-VL-2B-Instruct on CC-OCR multi-scene decoded with repetition_penalty 1.05 instead of greedy; every other
+          setting as reference/qwen3-vl-2b. CC-OCR only. EN+EU score 72.9 -> 74.3 against greedy (n=2,000 paired).
+        checkpoints:
+          - iteration: null
+            globs: [qwen3vl2b_ccocrnozh_rep105_vision, qwen3vl2b_ccocr_rep105_merged_vision]
+      - id: qwen3.5-2b-rep105
+        label: Qwen3.5-2B (non-thinking) · rep 1.05
+        publish_traces: false
+        note: >-
+          Qwen3.5-2B (non-thinking) on CC-OCR multi-scene decoded with repetition_penalty 1.05 instead of greedy; every
+          other setting as reference/qwen3.5-2b. CC-OCR only. EN+EU score 77.0 -> 78.3 against greedy (n=2,000 paired).
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen35_2b_ccocrnozh_rep105_vision, ext_qwen35_2b_ccocr_rep105_merged_vision]
+      # Resolution variant (2026-10-31, wired 2026-11-08): Qwen3.5-2B with images capped at EuroVL's 1,024 LLM tokens,
+      # the 2B counterpart of reference/qwen3-vl-8b-cap1024tok (recovery R2.2 used this recipe).
+      - id: qwen3.5-2b-cap1024tok
+        label: Qwen3.5-2B (non-thinking) @ 1,024-token image cap
+        publish_traces: false
+        note: >-
+          Qwen3.5-2B (non-thinking) served with the image budget EuroVL uses: models/Qwen3.5-2B-cap1024tok (symlinked
+          weights, preprocessor longest_edge 1,048,576 px = 1,024 merged tokens). Greedy, every other setting as
+          reference/qwen3.5-2b. DocVQA, InfoVQA, ChartQA, OCRBench and CC-OCR only.
+        checkpoints:
+          - iteration: null
+            globs: [qwen35_2b_cap1024tok_vision_*, qwen35_2b_cap1024tok_ccocrnozh_vision]
+      - id: qwen3.5-2b-thinking
+        label: Qwen3.5-2B (thinking)
+        note: >-
+          Qwen/Qwen3.5-2B in thinking mode with the model card's evaluation settings (presence_penalty 1.5; image
+          temperature 0.6 / top_p 0.95 / top_k 20, text temperature 1.0), 32,768-token budget, reasoning stripped
+          before scoring (submit_qwen35.sh thinkpp, 2026-10-31). Reasoning set only: MMStar, MMMU, MMMU-Pro,
+          MathVista, VisualPuzzles, plus text. Answers whose reasoning never closes within the budget score wrong:
+          3.9% MMStar, 5.4% MathVista, 9.6% MMMU, 14.5% / 12.6% MMMU-Pro standard / vision, 18.2% VisualPuzzles
+          (almost all repetition loops), so these are lower bounds. Log-likelihood text tasks are unaffected by
+          thinking. Sampled, single seed: expect more run-to-run noise than the greedy rows.
+        checkpoints:
+          - iteration: null
+            globs: [ext_qwen35_2b_thinkpp_reason_vision_*, ext_qwen35_2b_thinkpp_txt_std_text_*,
+                    ext_qwen35_2b_thinkpp_txt_fix_text_*, ext_qwen35_2b_thinkpp_txt_cat_text_*]
+      - id: eurovlm-9b
+        size_class: 8b
+        label: EuroVLM-9B (preview)
+        note: >-
+          utter-project/EuroVLM-9B-Preview (LLaVA-NeXT, EuroLLM-9B). Run in bf16: its fp16 checkpoint overflows in vLLM
+          (degenerate "An An An"). Text = extracted EuroLLM LM. Its 32k context cannot hold some multi-image docs
+          (anyres tiling): those are answered "" and scored wrong (overlong_as_empty). AI2D and RefCOCO are low for
+          format reasons: it answers AI2D in prose and RefCOCO in words, not boxes.
+        checkpoints:
+          - iteration: null
+            globs: [ext_eurovlm9b_img_core_vision_*, ext_eurovlm9b_img_reason_vision_*, ext_eurovlm9b_img_mixed_vision_*,
+                    ext_eurovlm9b_img_single_vision_*, ext_eurovlm9b_img_multi_vision_*, ext_eurovlm9b_poperescore_vision_*,
+                    ext_eurovlm9b_ccocrnozh_vision_*,
+                    ext_eurovlm9b_txt_std_text_*, ext_eurovlm9b_txt_fix_text_*, ext_eurovlm9b_txt_cat_text_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_eurovlm9b_ocrv2en_merged_vision]
+      - id: eurovlm-1.7b
+        label: EuroVLM-1.7B (preview)
+        note: >-
+          utter-project/EuroVLM-1.7B-Preview (LLaVA-NeXT, EuroLLM-1.7B), bf16, same handling as EuroVLM-9B.
+        checkpoints:
+          - iteration: null
+            globs: [ext_eurovlm17b_img_core_vision_*, ext_eurovlm17b_img_reason_vision_*, ext_eurovlm17b_img_mixed_vision_*,
+                    ext_eurovlm17b_img_single_vision_*, ext_eurovlm17b_img_multi_vision_*, ext_eurovlm17b_poperescore_vision_*,
+                    ext_eurovlm17b_ccocrnozh_vision_*,
+                    ext_eurovlm17b_txt_std_text_*, ext_eurovlm17b_txt_fix_text_*, ext_eurovlm17b_txt_cat_text_*]
+          - iteration: null    # OCRBench v2 EN, 4 doc shards merged (evals/common/merge_ocrbench_v2_shards.py), 2026-11-10
+            globs: [ext_eurovlm17b_ocrv2en_merged_vision]
+
+      - id: towervision-2b
+        label: TowerVision-2B
+        note: >-
+          The multilingual-VLM baseline EuroVL is built against. Run through the stock HF
+          `llava_hf` + FORCE_SIMPLE path its own model card prescribes, NOT vLLM: vLLM cannot
+          resolve its `LlavaGemma2ForCausalLM` text tower. The weights are TowerVision-2B-scaled
+          -- the projector output and `image_newline` multiplied by 48 (= sqrt(2304)) to undo the
+          Gemma2 embed-scale regression, which otherwise leaves the vision features 48x too quiet
+          and the model scoring BELOW chance. Its AI2D (9.2) is an EXTRACTION artifact, not
+          blindness: AI2D scores strict `exact_match` and this model answers verbosely. Video
+          (MMVU / MVBench / ViMUL) is not supported by the checkpoint at all -- `llava_next` has no
+          video token and its processor silently returns no pixel_values -- so those are absent by
+          architecture, not pending.
+        checkpoints:
+          - iteration: null
+            # MUIRBench here is NOT a capability number: 39.5% of its 2600 generations are EMPTY
+            # (filtered_resps == ""), against 4.8% on BLINK and 0% on MMStar/AI2D/DocVQA/EmbSpatial.
+            # TowerVision is a single-image LLaVA-NeXT model and `simple/llava_hf.py` emits one
+            # <image> per visual, so interleaved multi-image prompts make it emit whitespace or
+            # degenerate repeats (".\n.\n.\n", "The\nThe\n"). The 10.0 measures that, not reasoning.
+            globs: [tower2bfix_vision_vision_*, tower2bfix_doc_vision_*, tower2bfix_almbench_vision_*,
+                    tower2bfix_embmuir_vision_*]
+
+# Default views the dashboard offers. Trace comparison is scoped to the active set, so "best model"
+# means best WITHIN the comparison, not best overall.
+comparisons:
+  - id: progress
+    label: Training progress
+    axis: iteration
+    members: [eurovl-qwen3/sft-full-mix]
+    baseline: reference/qwen3-vl-2b
+  - id: backbones
+    label: Backbone comparison
+    axis: family
+    members: [eurovl-qwen3/sft-full-mix, eurovl-eurollm/*, eurovl-gemma/*]
+    baseline: reference/qwen3-vl-2b
+    match_on: iteration               # only compare runs at the SAME iteration
+  - id: external
+    label: Versus external models
+    axis: model
+    members: [eurovl-qwen3/sft-full-mix@latest, reference/*]
+
+# Baseline numbers that exist more than once on disk under different settings. Only one is
+# comparable to how the SFT runs were evaluated; the exporter must not pick by glob order.
+pinned_reference:
+  mathvista_testmini_rule: 62.7   # greedy run; 65.4 came from a sampling-config experiment
+  # "ViMUL EU-5" was pinned to 52.8 (the 16-frame control) while EuroVL ran ViMUL at max_frame_num=16. Since
+  # 2026-10-29 the reference's video comes from qwen3vl2b_vidmatched (1 fps, up to 64 frames, timestamps), the
+  # same format as every native-path EuroVL run, so its own 61.6 is the comparable value and the pin is gone.
+  mmmu_val_local:          44.0   # greedy; 48.6 is a sampling-config run, 44.7 is the other task id
+
+# Two-level capability taxonomy: domain -> category -> benchmark. Every benchmark's `category` must
+# be listed here (--check fails otherwise). Slugs are shared across modalities on purpose -- "math"
+# exists for image and text -- but the dashboard never averages across modalities, so a shared slug
+# only shares a label. A category with one benchmark is allowed; its mean is that benchmark.
+# Size classes (owner, 2026-11-04): each model is scored against the reference of its own class, and the page
+# shows one class at a time (plus "All sizes"). Runs without `size_class` are 2b. The 8b class's text
+# reference is Qwen3-8B (non-thinking, own template; added 2026-11-08).
+size_classes:
+  - {id: 2b, label: "~2B", reference: reference/qwen3-vl-2b, text_reference: reference/qwen3-1.7b}
+  - {id: 8b, label: "8B-9B", reference: reference/qwen3-vl-8b, text_reference: reference/qwen3-8b}
+
+taxonomy:
+  - domain: stem
+    label: STEM & knowledge
+    categories: {math: Math, knowledge: Knowledge (exam), visual_reasoning: Visual reasoning & puzzles,
+                 reasoning: Reasoning, text_math: Math, text_knowledge: Knowledge}
+  - domain: documents
+    label: Documents & OCR
+    categories: {ocr: OCR, document_qa: Document QA, charts_diagrams: Charts & diagrams}
+  - domain: general
+    label: General perception
+    categories: {general_vqa: General VQA, perception: Perception, temporal: Temporal,
+                 general_video: General video QA, long_video: Long context}
+  - domain: alignment
+    label: Alignment & instruction following
+    categories: {hallucination: Hallucination, text_instruction: Instruction following}
+  - domain: spatial
+    label: Spatial & grounding
+    categories: {grounding_counting: Grounding & counting, embodied_spatial: Embodied & spatial}
+  - domain: multilingual
+    label: Multilingual
+    categories: {multilingual: Multilingual, multilingual_culture: Culture & exams (EU), multilingual_vqa: Multilingual VQA (EU),
+                 text_multilingual: Multilingual, text_multilingual_eu: Translation & knowledge (EU)}
+  - domain: coding
+    label: Coding
+    categories: {multimodal_coding: Multimodal coding, text_coding: Coding}
+
+# `free_form: true` marks benchmarks whose whole response IS the answer (a transcription, an essay,
+# code): there is no "reasoning before the final answer" to measure, so the dashboard's reasoning
+# section lists them as free-form instead of counting their long responses as reasoning.
+# `max_gen_tokens` is the generation cap each benchmark RAN with (EuroVL and the references alike,
+# read back from the results json of it18615 and Qwen3-VL-2B on 2026-10-14) -- the budget to reuse next
+# time. `loglik` = scored by option likelihood, nothing generated. Two harness rules decide it:
+#   - lmms-eval takes max(task generation_kwargs.max_new_tokens, model max_new_tokens), and its chat
+#     vLLM class defaults the model cap to 4096. So a task asking 32 still runs at 4096, and
+#     EXTRA_MODEL_ARGS=max_new_tokens=16 is a FLOOR, not a cap (embspatial ran at 1024, its task's).
+#   - lm-eval uses GEN_KWARGS max_gen_toks, else the task's, else vLLM's 256 (which truncated MATH-500
+#     until 2026-10-13). Set it explicitly for every generative task.
+# Benchmark -> capability category + coarse input modality + the EXACT metric key to read. Never
+# let the exporter guess: several tasks write multiple float keys and two have already produced
+# silently wrong numbers. `modality` is the coarser cut the dashboard sections its trend view by
+# (image / multi_image / video); `category` stays the finer capability grouping under it.
+# Shown as a banner on every section of that modality and a badge on its benchmarks (kinds: CAVEAT_KINDS in
+# build_site_data.py). Remove the video one once video is re-run with is_qwen3_vl=True (timestamps on).
+modality_caveats:
+  video: {kind: harness, text: "Only the EuroVL - Qwen3 SFT full mix rows: their video was scored with an older setup (16 frames, no timestamps), which understates them. Every other model gets video in its training format."}
+
+benchmarks:
+  docvqa_val:              {category: document_qa, max_gen_tokens: 4096,     modality: image,       metric: anls,                    label: DocVQA (val),
+                            caveat: {kind: partly_contaminated, text: "3,389 of the 5,349 DocVQA val questions are in the SFT mixture (mp_docvqa, weight 1.0 in QUOKKA, WOMBAT and REDBACK); kept in training on purpose (owner, 2026-11-25). The 2026-11-07 check found no inflation: matched questions scored 87.7, clean ones 90.4."}}
+# Re-scores from stored samples (recovery list R1, 2026-11-08; evals/common/robust_mcq.py, applied by the exporter to every
+# model and checkpoint). `rescore: robust_mcq` = one final-answer extractor for every MCQ reply ("Final Answer: **J**",
+# a bare final letter after reasoning); the stock scorers missed these and their random.choice fallback credited
+# truncated loops. `rescore: task_mean` = VLMs Are Blind as the mean over its 9 tasks (paper metric; the item mean is
+# 45% Line Plot Intersections). The stock number stays visible as a display-only companion. `clean:` adds the score
+# on items NOT found in the SFT data (contamination_matched_docs.json, gap_analysis round3/revision2/contamination:
+# question-text, question+answer or pixel-confirmed image matches), also display-only.
+  ai2d:                    {category: charts_diagrams, max_gen_tokens: 4096,     modality: image,       metric: exact_match,             label: AI2D, rescore: robust_mcq,
+                            clean: {matched_docs: contamination_matched_docs.json, benchmark: AI2D}}
+  ocrbench:                {category: ocr, max_gen_tokens: 4096, free_form: true,     modality: image,       metric: ocrbench_accuracy,       label: OCRBench, no_subsample: true}
+  ocrbench_v2_en_local:    {category: ocr, max_gen_tokens: 8192, free_form: true, modality: image, metric: ocrbench_v2_accuracy_en, label: "OCRBench v2 (English)", no_subsample: true,
+                            caveat: {kind: harness, text: "English split only (7,400 items, greedy, 8,192 tokens). Run on the final checkpoint of each run, and on every dashboard checkpoint of WOMBAT 2B and EuroVL-9B. Text spotting (200 items) scores about 0 for every model, references included, so it caps every score near 97."}}
+  mmstar:                  {category: general_vqa, max_gen_tokens: 4096,  modality: image,       metric: average,                 label: MMStar, rescore: robust_mcq,
+                            clean: {matched_docs: contamination_matched_docs.json, benchmark: MMStar, label: "clean subset: items not found in the SFT data (SEED-sourced images text-checked only)"}}
+  realworldqa:             {category: general_vqa, max_gen_tokens: 4096,  modality: image,       metric: exact_match,             label: RealWorldQA}
+  mmmu_val_local:          {category: knowledge, max_gen_tokens: 16384,         modality: image,       metric: mmmu_acc,                label: MMMU (val), rescore: robust_mcq}
+  mathvista_testmini_rule: {category: math, max_gen_tokens: 16384,         modality: image,       metric: mathvista_rule_accuracy, label: MathVista-mini}
+  blink:                   {category: perception, max_gen_tokens: 4096,  modality: multi_image, metric: blink_acc,               label: BLINK, rescore: robust_mcq, leaf_expect: 14}
+  countbench:              {category: grounding_counting, max_gen_tokens: 4096,    modality: image,       metric: acc,                     label: CountBench}
+  erqa:                    {category: embodied_spatial, max_gen_tokens: 4096,     modality: image,       metric: erqa_acc,                label: ERQA}
+  embspatial:              {category: embodied_spatial, max_gen_tokens: 1024,     modality: image,       metric: embspatial_acc,          label: EmbSpatialBench}
+  "ALM-Bench EU-24":       {languages: [bg, cs, da, de, el, en, es, et, fi, fr, ga, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, sk, sl, sv], category: multilingual, max_gen_tokens: 16, modality: image,       metric: alm_bench_acc,           label: ALM-Bench EU-24,
+                            aggregate: {prefix: alm_bench_, expect: 24}, rescore: item_drop}   # bg 21 + 23 dropped (benchmark_item_defects.json)
+  muirbench_interleaved:   {category: reasoning, max_gen_tokens: 4096,  modality: multi_image, metric: muirbench_score_overall,
+                            label: MUIRBench, rescore: robust_mcq}
+  # MMVU as mmvu_mcq_strict: upstream's rule scorer credits the gold letter appearing ANYWHERE in the response
+  # (upper-cased substring + one shared key word), so Qwen3-VL-2B's "X: option text" answers read 60.5 instead of
+  # 56.3. Re-scored on the response's FIRST letter from the stored `mmvu_mcq_local` samples
+  # (evals/common/rescore_mmvu_strict.py, *_mmvustrict_* dirs); same generations. EuroVL it18615 unchanged (49.6).
+  mmvu_mcq_strict:         {category: knowledge, max_gen_tokens: 4096,        modality: video,       metric: accuracy,
+                            label: "MMVU (MCQ, first letter)"}
+  # MVBench is run SHARDED BY SUBTASK (--limit/--offset split a group wrongly -- see NOTES), so each
+  # shard's results json carries its own `mvbench` group key averaged over only ITS 5 subtasks.
+  # Reading that group key would publish a 5-subtask score as the benchmark. The aggregate spec
+  # names the leaves instead, and --check fails loudly on a partial set. Every leaf holds exactly
+  # 200 docs, so this plain mean equals upstream's weight_by_size mean over the same leaves.
+  # 2026-10-14: the 5 CLEVRER subtasks (moving_count, moving_attribute, moving_direction,
+  # object_existence, counterfactual_inference) are EXCLUDED for every model. They use CLEVRER
+  # validation videos and question templates, and zechen_clevrer_en/_multilingual train on that split
+  # (74,830 questions on those videos). The score is the mean of the 15 clean subtasks; the CLEVRER
+  # leaves are still in the result dirs if anyone needs the 20-subtask number.
+  mvbench:                 {category: temporal, max_gen_tokens: 4096,        modality: video,       metric: mvbench_accuracy,
+                            label: "MVBench (15 subtasks, CLEVRER excluded)",
+                            aggregate: {members: [mvbench_action_antonym, mvbench_action_count, mvbench_action_localization,
+                                                  mvbench_action_prediction, mvbench_action_sequence, mvbench_character_order,
+                                                  mvbench_egocentric_navigation, mvbench_episodic_reasoning,
+                                                  mvbench_fine_grained_action, mvbench_fine_grained_pose,
+                                                  mvbench_object_interaction, mvbench_object_shuffle,
+                                                  mvbench_scene_transition, mvbench_state_change,
+                                                  mvbench_unexpected_action], expect: 15}}
+  "ViMUL EU-5":            {languages: [en, de, fr, es, sv], category: multilingual, max_gen_tokens: 4096,        modality: video,       metric: mint_perception_score,   label: ViMUL EU-5,
+                            aggregate: {members: [vimulmcq_english_test, vimulmcq_german_test,
+                                                  vimulmcq_french_test, vimulmcq_spanish_test,
+                                                  vimulmcq_swedish_test], expect: 5},
+                            caveat: {kind: harness, text: "100 of the 214 Spanish questions are double-encoded UTF-8 in the released data ('Â¿Hay algÃºn…'). Final checkpoints and references are re-run on repaired text (2026-11-12); earlier checkpoints keep the garbled-text Spanish score."}}
+
+  # 2026-10-14 image / multi-image category fill (catfill_image report). Not added: VisuLogic (near chance; the
+  # exporter has no exclude-from-mean yet), MathVision + ChartMimic (test items in the SFT shards), We-Math, ODinW-13.
+  # In-domain (train split in the mixture): InfoVQA, ChartQA, RefCOCO, MTVQA.
+  "MMMU-Pro":              {category: knowledge, max_gen_tokens: 16384, modality: image, metric: mmmu_acc,
+                            label: MMMU-Pro (std+vision), aggregate: {members: [mmmu_pro_standard_local, mmmu_pro_vision_local], expect: 2},
+                            rescore: robust_mcq}
+  visualpuzzles_direct_local: {category: visual_reasoning, max_gen_tokens: 16384, modality: image, metric: exact_match, label: VisualPuzzles, rescore: robust_mcq}
+  vlmsareblind:            {category: visual_reasoning, max_gen_tokens: 4096, modality: image, metric: accuracy, label: VLMs Are Blind, rescore: task_mean}
+  # CC-OCR multi-scene, EN+EU (2026-10-21): the counted number drops the 5 Chinese subsets (zh_scene, zh_doc,
+  # zh_vertical, zh_handwriting, zh_dense; 750 of 2,750 docs) and is upstream's macro F1 (mean of per-subset F1)
+  # over the 8 Latin-script subsets. Re-scored from the stored upstream samples, no GPU
+  # (evals/common/rescore_cc_ocr_nozh.py, *_ccocrnozh_* dirs; it refuses a file whose official score it does not
+  # reproduce). The official 13-subset number is a display-only `companion`: shown beside, never averaged.
+  cc_ocr_multi_scene_ocr_nozh: {category: ocr, free_form: true, max_gen_tokens: 4096, modality: image, metric: macro_f1,
+                            label: "CC-OCR (multi-scene, English subsets)",   # the 8 non-Chinese subsets are all English (IC15, InverseText, TotalText, ugc_laion, CORD, Hieragent, FUNSD, IAM)
+                            companion: {task: cc_ocr_multi_scene_ocr, metric: macro_f1, label: "official (13 subsets, incl. Chinese)"}}
+  infovqa_val:             {category: document_qa, max_gen_tokens: 4096, modality: image, metric: anls, label: InfoVQA (val),
+                            caveat: {kind: in_domain, text: "The InfoVQA train split is in the SFT mixture; this is an in-distribution score."}}
+  chartqa:                 {category: charts_diagrams, max_gen_tokens: 4096, modality: image, metric: relaxed_overall, label: ChartQA, clean: {matched_docs: contamination_matched_docs.json, benchmark: ChartQA},
+                            caveat: {kind: in_domain, text: "The ChartQA train split is in the SFT mixture; this is an in-distribution score. EuroVL-9B (Qwen3-8B) at 8000 (iter 7687) ends 84% of its answers with a full stop (\"23.\"), which the relaxed scorer counts as wrong: 39.3 as scored, 81.3 with the full stop stripped (2000: 69.4 vs 69.7; 20000: 32% of answers, 68.0 vs 85.3; 28546: 70%, 48.0 vs 86.1). Scored as-is for every model (owner, 2026-11-06)."}}
+  mmbench_dev_en_v11:      {category: general_vqa, max_gen_tokens: 16384, modality: image, metric: mmbench_acc, label: MMBench-EN (dev v1.1)}
+  # display_rescore hb_answer_marker (user decision D8, 2026-11-22): a display-only companion that also reads a final
+  # "Answer: yes/no" where VLMEvalKit's YOrN_Extraction returns Unknown (both words or neither). Counted score unchanged.
+  hallusionbench:          {category: hallucination, max_gen_tokens: 16384, modality: image, metric: hallusionbench_avg, label: HallusionBench,
+                            display_rescore: hb_answer_marker}
+  # POPE as pope_local: upstream needs an exact "yes"/"no" and marks EuroVL's "No." wrong (50.5 instead of ~88 at
+  # it15000). Re-scored on the first word from the stored `pope` samples (evals/common/rescore_pope_local.py,
+  # *_poperescore_* dirs); same generations, task cap 128 under the vLLM 4096 floor.
+  pope_local:              {category: hallucination, max_gen_tokens: 4096, modality: image, metric: pope_accuracy, label: "POPE (acc, first word)"}
+  "RefCOCO test-5":        {category: grounding_counting, max_gen_tokens: 4096, modality: image, metric: "refcoco_ACC@0.5",
+                            label: "RefCOCO (test splits, contaminated)",
+                            aggregate: {members: [refcoco_rec1000_testA, refcoco_rec1000_testB, refcocoplus_rec1000_testA,
+                                                  refcocoplus_rec1000_testB, refcocog_rec1000_test], expect: 5},
+                            caveat: {kind: contaminated, text: "4,475 of the 8,964 RefCOCO testA/testB targets are exact training targets (refcoco_ground/_point/mi_refcoco use the train split). The current EuroVL runs and both Qwen3.5 rows use the fixed task (original images). The other reference rows (Qwen3-VL-2B/8B included) ran the earlier task, which re-saves every image as JPEG quality 75; that cost Qwen3.5-2B 6.1 points and Qwen3.5-9B 1.6, so EuroVL vs those rows is not like for like."}}
+  cv_bench:                {category: embodied_spatial, max_gen_tokens: 4096, modality: image, metric: cv_bench_acc, label: CV-Bench}
+  mtvqa_local:             {languages: [de, fr, it], category: multilingual, max_gen_tokens: 64, modality: image, metric: mtvqa_score_eu, label: MTVQA (DE/FR/IT), clean: {matched_docs: contamination_matched_docs.json, benchmark: MTVQA}, rescore: mtvqa_quotes,
+                            caveat: {kind: in_domain, text: "MTVQA train (pangea_mtvqa, DE/FR/IT/RU) is in the SFT mixture, and 33 of the 750 EU test images hash-match training images."}}
+  # EU-multilingual set added 2026-10-30 (submit_multiling.sh), run on the final Quokka checkpoints + Qwen3-VL-2B only.
+  # Own categories (<= 3 benchmarks each, like every line-chart frame): put in `multilingual`, they would leave its
+  # every-benchmark average empty at every earlier checkpoint and push it over SERIES_SLOTS into a spark grid.
+  # Prompts and scorers are ours (SOURCE.txt in each evals/vision/tasks/<task>).
+  cvqa_eu:                 {languages: [bg, ga, ro, es, pt], category: multilingual_culture, max_gen_tokens: 4096, modality: image, metric: cvqa_eu_acc,
+                            label: "CVQA (EU subset; es from 7 countries, pt-BR)",
+                            caveat: {kind: partly_contaminated, text: "24 of the 3,341 questions use images near-pixel-identical to CulturalGround training images (41 at a looser threshold), mostly Wikimedia photos of people and dishes. Kept in full."}}
+  smpqa_eu:                {languages: [en, de, it], category: multilingual_vqa, max_gen_tokens: 4096, modality: image, metric: smpqa_acc,
+                            label: "SMPQA (plots: grounding + reading)"}
+  "xGQA EU-3":             {languages: [en, de, pt], category: multilingual_vqa, max_gen_tokens: 4096, modality: image, metric: xgqa_acc,
+                            label: "xGQA (English answers)",
+                            aggregate: {members: [xgqa_en, xgqa_de, xgqa_pt], expect: 3},
+                            caveat: {kind: in_domain, text: "GQA train is in the SFT mixture (gqa, eurovl_spatial_gqa_lr_mcq); these are its disjoint test-dev images. Gold answers are English and the prompt asks for an English answer, so de/pt also measure following that instruction: answers in the English answer vocabulary on de/pt were Qwen3-VL-2B 16/18%, EuroVL-Qwen3 62/63%, EuroVL-EuroLLM 73/77% (en ~91% for all three). Per-split scores are in the traces."}}
+  # Kaleidoscope (CohereLabs/kaleidoscope), EU-language questions (9 of its 18 languages), 9,735 of 9,736 (one English
+  # SAT question dropped: its option images are missing from data.zip). Re-scored with the task's lenient extractor
+  # (evals/common/rescore_kaleidoscope_lenient.py, *_kaleidolenientde_vision); the strict pass reproduces every stored prediction.
+  # German comes from kaleidoscope_eu_de_shuffled (*_kaleidode_vision_*): all 722 German questions list the answer first.
+  # Weight 0 in the mixture since 2026-10-14, so Quokka never saw it; eurovl-qwen3/sft-full-mix did and is not run.
+  kaleidoscope_eu_lenient: {languages: [en, es, hu, hr, pt, nl, fr, de, lt], category: multilingual_culture, max_gen_tokens: 4096,
+                            modality: image, metric: kaleidoscope_acc, label: "Kaleidoscope (exam questions)",
+                            caveat: {kind: harness, text: "Scored with the task's lenient answer extractor on top of the paper's strict JSON parser. EuroVL-EuroLLM answers 'B. 64'-style and lost 30% of answers to the strict parser; after the lenient pass 9.8% are still unparsed (prose answers), against under 0.1% for the other two. German options are shuffled per question (seeded, same for every model): the release lists the correct answer first in all 722 German questions, which had scored a letter habit (EuroVL-EuroLLM 9.0 unshuffled, 29.8 shuffled)."}}
+  qbench2_dev:             {category: perception, max_gen_tokens: 4096, modality: multi_image, metric: qbench_acc, label: Q-Bench2 (dev)}
+  # Mantis-Eval with every image placed BEFORE the question text, which keeps the dataset's literal "<image>"
+  # markers in the prompt. EuroLLM's tokenizer reads that string as its image token (id 128000), so EuroLLM-based
+  # models see stray placeholder tokens (EuroLLM-Quokka iter 7000 answered empty on 99% of questions). Kept as
+  # history; mantis_interleaved is the like-for-like row.
+  mantis_local:            {category: reasoning, max_gen_tokens: 4096, modality: multi_image, metric: mantis_score_letter,
+                            label: Mantis-Eval (images first; history),
+                            caveat: {kind: harness, text: "Images-first layout leaves literal <image> markers in the prompt; EuroLLM reads them as its image token. Superseded by Mantis-Eval (interleaved)."}}
+  # Same 217 questions and scorer, each image placed at its <image> marker (5 questions without a matching
+  # marker count keep images first, markers stripped). Task: evals/vision/tasks/mantis_interleaved.
+  mantis_interleaved:      {category: reasoning, max_gen_tokens: 4096, modality: multi_image, metric: mantis_score_letter, label: Mantis-Eval (interleaved)}
+  tempcompass_mc_rule:     {category: temporal, max_gen_tokens: 4096, modality: video, metric: tempcompass_mc_acc, label: TempCompass (MC, rule)}
+  "Video-MMMU MCQ":        {category: knowledge, max_gen_tokens: 4096, modality: video, metric: videommmu_mcq_acc,
+                            label: Video-MMMU (perception + comprehension MCQ),
+                            aggregate: {members: [videommmu_perception_mcq, videommmu_comprehension_mcq], expect: 2}}
+  videomme_short:          {category: general_video, max_gen_tokens: 4096, modality: video, metric: videomme_perception_score,
+                            label: Video-MME short (w/o subs)}
+  # A fixed 1/8 of the NExT-QA test set (1,071 questions, all 1,000 videos): EuroVL decodes video ~10x
+  # slower than the reference, so the full set would cost ~6.5 node-h per checkpoint.
+  "NExT-QA MC 1/8":        {category: general_video, max_gen_tokens: 4096, modality: video, metric: nextqa_mc_acc,
+                            label: NExT-QA MC (fixed 1/8 of test),
+                            aggregate: {members: [nextqa_mc_slice0, nextqa_mc_slice1, nextqa_mc_slice2, nextqa_mc_slice3], expect: 4}}
+  # Long video (CAP gate, 2026-10-31), its own category so General video QA's every-benchmark average is unchanged: native path, 64 frames at 1 fps, timestamps; anneal/cap/eval_video/tasks_stage2.
+  # Only Quokka-Qwen3 2000/7000 and Quokka+CAP have run them; no reference run yet, so no % of reference.
+  videomme_medium_local:   {category: long_video, max_gen_tokens: 4096, modality: video, metric: videomme_perception_score,
+                            label: Video-MME medium (w/o subs, 64 frames)}
+  videomme_long_local:     {category: long_video, max_gen_tokens: 4096, modality: video, metric: videomme_perception_score,
+                            label: Video-MME long (w/o subs, 64 frames)}
+  lvbench:                 {category: long_video, max_gen_tokens: 4096, modality: video, metric: lvbench_score,
+                            label: LVBench (64 frames)}
+  # ── Text track (lm-eval, evals/text) ─────────────────────────────────────────────────────────
+  # Metric keys are lm-eval's "<metric>,<filter>" results keys with the filter dropped, EXCEPT where
+  # a task stores several filters: then the whole key is written and matched as such. GSM8K is the
+  # case that matters -- strict-match and flexible-extract differ by half a point and the per-doc
+  # sample file holds both rows. `mmlu` is a 57-leaf group whose score is lm-eval's own size-weighted
+  # group entry; `leaf_pattern` only tells the trace/doc-count stages which sample files are its
+  # documents, and it must exclude mmlu_pro_* (the mmlu_ prefix would swallow all 14 of them).
+  # IFEval/IFBench use PROMPT-level strict accuracy: the per-doc value is one bool, where the
+  # inst-level one is a list per prompt and has no single-document truth value to pair on.
+  # MMLU and GPQA are scored with a neutral assistant prefix "The answer is" (lm-eval gen_prefix;
+  # tasks in textfix/evals/text/tasks). The original chat-template scoring compared iter 0 (Qwen3 with an
+  # empty think block) against EuroVL (no think block) and put iter 0's mass on "A" 57% of the time --
+  # a +11.8 "gain" that was pure format. Corrected 2026-10-13; raw no-template runs agree.
+  mmlu_prefixed:           {category: text_knowledge, max_gen_tokens: loglik,   modality: text, metric: acc,
+                            label: MMLU (neutral prefix), leaf_pattern: '^mmlu_prefixed_'}
+  mmlu_pro:                {category: text_knowledge, max_gen_tokens: 2048,   modality: text, metric: exact_match,
+                            label: MMLU-Pro}
+  gpqa_main_zeroshot_prefixed: {category: text_knowledge, max_gen_tokens: loglik, modality: text, metric: acc,
+                            label: GPQA (main, 0-shot, neutral prefix)}
+  ifeval:                  {category: text_instruction, max_gen_tokens: 1280, free_form: true, modality: text, metric: prompt_level_strict_acc,
+                            label: IFEval (prompt-strict)}
+  ifbench:                 {category: text_instruction, max_gen_tokens: 1280, free_form: true, modality: text, metric: prompt_level_strict_acc,
+                            label: IFBench (prompt-strict)}
+  # gsm8k_digit = the stored gsm8k generations re-scored with MGSM's digit-requiring flexible-extract (stock matched
+  # LaTeX "$$": Qwen3-1.7B 72.6 -> 74.7, Qwen3-VL-2B LM 74.5 -> 78.9, EuroVL unchanged). evals/common/rescore_gsm8k_digit.py
+  # writes it beside each samples_gsm8k_* file, after checking the stock regex reproduces every stored per-doc score.
+  gsm8k_digit:             {category: text_math, max_gen_tokens: 2048,        modality: text, metric: "exact_match,flexible-extract",
+                            label: GSM8K (2048 tok)}
+  minerva_math500:         {category: text_math, max_gen_tokens: 2048,        modality: text, metric: math_verify,
+                            label: MATH-500 (2048 tok)}
+  humaneval_instruct:      {category: text_coding, max_gen_tokens: 1024, free_form: true,      modality: text, metric: "pass@1,create_test",
+                            label: HumanEval (instruct)}
+  mbpp_instruct_local:     {category: text_coding, free_form: true, max_gen_tokens: 2048, modality: text, metric: "pass_at_1,extract_code",
+                            label: MBPP (instruct)}
+  # MEGA-Bench core, Coding taxonomy (evals/vision/tasks/megabench_coding): 28 tasks / 403 docs, rule-based incl.
+  # program execution. Two-stage scoring (README there); macro mean over tasks, as MEGA-Bench reports.
+  megabench_coding:        {category: multimodal_coding, max_gen_tokens: 4096, modality: multi_image, metric: macro_mean,
+                            label: "MEGA-Bench Coding (28 tasks, rule-based)",
+                            caveat: {kind: harness, text: "Headline excludes latex_complex_formula_convertion: 12 of its 17 test items are in the SFT mixture (image/ocr/latexformulas); both models score 0.0 on it. The prompt asks for reasoning then 'Answer: ...'; replies without that line score 0 (75/420 EuroVL, 117/420 Qwen). 9-24 docs per task, so per-task differences under ~25 pts are noise."}}
+  mbpp_plus_instruct_local: {category: text_coding, free_form: true, max_gen_tokens: 2048, modality: text, metric: "pass_at_1,extract_code",
+                            label: MBPP+ (instruct)}
+  # Text multilingual, EU official languages only. MGSM uses the digit-requiring extractor (stock
+  # flexible-extract matched LaTeX "$$" and read Qwen3-1.7B as 43.9 instead of 65.4); Global-MMLU and
+  # Belebele use the same neutral "The answer is" prefix as mmlu_prefixed. Belebele has no Irish.
+  "MGSM EU-4":             {languages: [en, es, fr, de], category: text_multilingual, max_gen_tokens: 2048, modality: text, metric: "exact_match,flexible-extract",
+                            label: MGSM EU-4, aggregate: {prefix: mgsm_native_cot_, expect: 4}, rescore: mgsm_numfmt,
+                            caveat: {kind: harness, text: "Counted score reads the final answer's number format (the stock last-number extractor read '57 500 $' as 500 and '16,00 $' as 1600) and leaves out 27 items whose translation changes the answer (fr 12, de 12, es 3; benchmark_item_defects.json). The stock scorer on all items is shown beside it."}}
+  "Global-MMLU EU-13":     {languages: [cs, de, el, en, es, fr, it, lt, nl, pl, pt, ro, sv], category: text_multilingual, max_gen_tokens: loglik, modality: text, metric: acc,
+                            label: Global-MMLU EU-13 (neutral prefix), aggregate: {prefix: global_mmlu_prefixed_, expect: 13}}
+  "Belebele EU-23":        {languages: [bg, cs, da, de, el, en, es, et, fi, fr, hr, hu, it, lt, lv, mt, nl, pl, pt, ro, sk, sl, sv], category: text_multilingual, max_gen_tokens: loglik, modality: text, metric: acc,
+                            label: Belebele EU-23 (neutral prefix), aggregate: {prefix: belebele_prefixed_, expect: 23}}
+  # WMT24++ en->X, 21 EU targets, corpus chrF over 960 segments per pair (is_bad_source rows dropped). Task: evals/text/tasks/wmt24pp_eu.
+  "WMT24++ EU-21":         {languages: [bg, cs, da, de, el, es, et, fi, fr, hr, hu, it, lt, lv, nl, pl, pt, ro, sk, sl, sv], category: text_multilingual_eu, max_gen_tokens: 512, free_form: true, modality: text, metric: chrf,
+                            label: "WMT24++ from English (chrF)", aggregate: {prefix: wmt24pp_en_, expect: 21},
+                            caveat: {kind: harness, text: "EuroLLM-1.7B-Instruct-2512 keeps writing after the translation on 29% of segments (repeated headline, added sentences; 0.6% for EuroVL-EuroLLM) under the same settings, which lowers its chrF. That is the model's stopping behaviour, not a setup difference."}}
+  # MMLU-ProX-Lite (li-lab), 8 languages, 5-shot CoT. Re-scored from the stored samples (evals/common/rescore_mmlu_prox_lenient.py,
+  # *_mmluproxlenv2_text dirs since A3, 2026-11-12): stock "Die Antwort ist (X)" extraction kept, plus the last "<answer
+  # word> ... X" in any of the 8 languages where the stock filter found nothing; v2 also reads boxed{X}, a closing
+  # "X." line after an answer word, and a closing line that is exactly option X's text. German comes from the
+  # *_mmluproxdels_text re-run with the stop at a line-start "Frage:" (the old stop cut 34 Qwen3-VL-8B and 78 Qwen3-1.7B
+  # replies mid-sentence at "...die Frage:").
+  "MMLU-ProX-Lite EU-8":   {languages: [en, es, pt, fr, de, it, cs, hu], category: text_multilingual_eu, max_gen_tokens: 2048, modality: text, metric: "exact_match,lenient",
+                            label: "MMLU-ProX-Lite", aggregate: {prefix: mmlu_prox_lite_local_, expect: 8},
+                            caveat: {kind: harness, text: "Replies with no final answer score wrong: share unparsed after the lenient re-score is Qwen3-VL-2B-LM 45%, EuroLLM-1.7B 27%, EuroVL-EuroLLM 11%, EuroVL-Qwen3 11%, Qwen3-1.7B 6% (mostly reasoning cut at the 2,048-token cap or repetition loops). Low scores here largely measure that, not knowledge. German was re-run on 2026-11-12 with the stop string at a line-start \"Frage:\" (it had cut replies mid-sentence); long reasoning replies differ between runs from vLLM batch nondeterminism, so German moved by up to ±2 points even for models the stop never cut."}}
+  # INCLUDE (CohereLabs/include-base-44), 14 EU languages, option likelihood under the neutral prefix "The answer is"
+  # (evals/text/tasks/include_prefixed; the stock include_base_44 format was letter-biased: Qwen3-VL-2B-LM 19.4% on German).
+  # Reran 2026-11-02 as *_includepfx_text_* (submit_include_prefixed.sh). Score = mean of the 14 language groups.
+  "INCLUDE EU-14":         {languages: [bg, hr, nl, et, fi, fr, de, el, hu, it, lt, pl, pt, es], category: text_multilingual_eu,
+                            max_gen_tokens: loglik, modality: text, metric: acc, label: INCLUDE EU-14 (neutral prefix),
+                            aggregate: {members: [include_prefixed_bulgarian, include_prefixed_croatian, include_prefixed_dutch, include_prefixed_estonian, include_prefixed_finnish, include_prefixed_french, include_prefixed_german, include_prefixed_greek, include_prefixed_hungarian, include_prefixed_italian, include_prefixed_lithuanian, include_prefixed_polish, include_prefixed_portuguese, include_prefixed_spanish], expect: 14},
+                            caveat: {kind: harness, text: "EuroLLM-1.7B-Instruct-2512 still has a strong letter prior under this format (picks A 63%, D 1%; gold ~25% each), so its 31.6 understates it. Every other model is within ~10 pts of uniform."}}

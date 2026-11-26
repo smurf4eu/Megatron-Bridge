@@ -1,0 +1,34 @@
+# EXAMS-V (MBZUAI/EXAMS-V) test split, English + EU official languages only (2,221 docs: en 512, es 339, pl 259,
+# de 258, hu 247, hr 203, it 203, bg 200). Questions are exam-item images; scored on the first option letter.
+# Offline: local parquet copy of the test split (downloaded 2026-10-21 on the login node).
+task: exams_v_eu
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test:
+      - /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/exams_v/test-00000-of-00004.parquet
+      - /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/exams_v/test-00001-of-00004.parquet
+      - /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/exams_v/test-00002-of-00004.parquet
+      - /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/exams_v/test-00003-of-00004.parquet
+test_split: test
+process_docs: !function utils.eu_only
+output_type: generate_until
+doc_to_visual: !function utils.exams_v_doc_to_visual
+doc_to_text: !function utils.exams_v_doc_to_text
+doc_to_target: answer_key
+process_results: !function utils.exams_v_process_results
+generation_kwargs:
+  max_new_tokens: 64
+  temperature: 0
+  do_sample: false
+  top_p: 1.0
+  num_beams: 1
+metric_list:
+  - metric: exams_v_acc
+    aggregation: !function utils.exams_v_aggregate_acc
+    higher_is_better: true
+  - metric: exams_v_macro
+    aggregation: !function utils.exams_v_aggregate_macro
+    higher_is_better: true
+metadata:
+  - version: 0.0

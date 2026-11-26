@@ -1,0 +1,14 @@
+group: include_prefixed_greek
+task:
+- include_prefixed_greek_stem
+- include_prefixed_greek_arts_humanities
+- include_prefixed_greek_social_science
+- include_prefixed_greek_business_commerce
+- include_prefixed_greek_health_oriented_education
+- include_prefixed_greek_professional_certification
+- include_prefixed_greek_medical_license
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

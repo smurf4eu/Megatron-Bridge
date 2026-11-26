@@ -1,0 +1,79 @@
+category,benchmark,purpose,harness_task,status,why_not_yet,qwen3vl_2b_published,qwen3vl_2b_ours
+STEM & Puzzle,MMMU (val),College-level multi-discipline questions with images,lmms-eval mmmu_val,"🟡 Ready, not run",Rule-based (mmmu_acc); dataset cached (900 docs),53.4,
+STEM & Puzzle,MMMU-Pro,"Harder MMMU: 10 options, vision-only questions",lmms-eval mmmu_pro_standard / _vision,"🟡 Ready, not run",Rule-based; dataset cached (1730 docs per variant),36.5,
+STEM & Puzzle,MathVista-mini,"Math reasoning over plots, diagrams and figures",evals/vision/tasks/mathvista_rule (mathvista_testmini_rule),"🟡 Ready, not run","Pinned task with rule-based answer extraction (upstream calls GPT). Also fixes upstream's float-precision bug, which marks all 40 float questions wrong. Scores may sit slightly below GPT-extracted numbers",61.3,
+STEM & Puzzle,MathVision,Competition math problems with visual context,lmms-eval mathvision_testmini,"🟡 Ready, not run",Rule-based standard eval; dataset cached (304 docs),31.6,
+STEM & Puzzle,MathVisionWP,MathVision variant (Qwen3-VL report),–,🧩 Needs harness work,No task in lmms-eval or VLMEvalKit; source still to be identified,–,
+STEM & Puzzle,MathVerse-mini,Whether models really read math diagrams (varying text/vision info),lmms-eval mathverse_testmini,⚖ Needs LLM judge,Only rule-based option is exact string equality (too strict for free-form math); dataset already cached (3940 docs) for when the judge is set up,52.1,
+STEM & Puzzle,We-Math,"Step-wise visual math, knowledge vs. generalization",VLMEvalKit WeMath,🧩 Needs harness work,lmms-eval only has a thinking-mode variant; VLMEvalKit MCQ version needs our VLMEvalKit runner,–,
+STEM & Puzzle,DynaMath,Robustness of visual math to varied question instances,VLMEvalKit DynaMath,⚖ Needs LLM judge,VLMEvalKit scoring uses an LLM judge; lmms-eval only has a thinking-mode variant,–,
+STEM & Puzzle,Math-VR,Visual math reasoning,–,🧩 Needs harness work,No task in lmms-eval or VLMEvalKit; source still to be identified,–,
+STEM & Puzzle,ZeroBench (sub),"Very hard visual reasoning, near-zero for current models",lmms-eval zerobench,🔄 In preparation,"Exact match. Blocked: dataset jonathan-roberts1/zerobench is gated (403); accept its terms on Hugging Face, then re-run the download",13.2,
+STEM & Puzzle,VlmsAreBlind,Simple geometric perception tasks VLMs fail at,lmms-eval vlmsareblind,"🟡 Ready, not run",Rule-based; dataset cached (8016 docs),–,
+STEM & Puzzle,LogicVista,Logical reasoning in visual contexts,VLMEvalKit LogicVista,🧩 Needs harness work,VLMEvalKit exact_matching mode works without a judge; needs our VLMEvalKit runner,–,
+STEM & Puzzle,VisuLogic,"Vision-centric logic puzzles, not solvable by text",lmms-eval visulogic,"🟡 Ready, not run",Rule-based (answer letter); dataset cached (1000 docs),–,
+STEM & Puzzle,VisualPuzzles,Puzzles testing reasoning with minimal domain knowledge,lmms-eval VisualPuzzles_direct,"🟡 Ready, not run",Exact match (direct-answer variant); dataset cached (1168 docs),–,
+General VQA,MMBench-EN (dev v1.1),Broad perception + reasoning MCQ across 20 ability dimensions,VLMEvalKit MMBench_DEV_EN_V11,🧩 Needs harness work,lmms-eval scores MMBench only through a GPT grader; VLMEvalKit's exact-match scoring needs our VLMEvalKit runner (not built yet),77.8,
+General VQA,MMBench-CN (dev v1.1),Chinese version of MMBench,VLMEvalKit MMBench_DEV_CN_V11,🧩 Needs harness work,Same as MMBench-EN: needs our VLMEvalKit runner,–,
+General VQA,RealWorldQA,Real-world spatial understanding from vehicle/robot photos,lmms-eval realworldqa,✅ Verified,,63.9,65.4
+General VQA,MMStar,"Vision-indispensable MCQ, filtered to avoid text-only leakage",lmms-eval mmstar,✅ Verified,,58.3,55.4
+General VQA,SimpleVQA,Factual visual knowledge,–,⚖ Needs LLM judge,Answers are graded for factual correctness by an LLM,40.7,
+General VQA,ALM-Bench (MCQ),Culturally diverse VQA in 100 languages (TowerVision eval); per-language MCQ split covers most EU languages,custom task (sonalsannigrahi/alm-bench-lang-split),🧩 Needs harness work,"Multiple-choice questions only (decision 2026-09-15), rule-scored, 24 EU languages. No lmms-eval task yet",–,
+General VQA,Multi30K,Image-grounded caption translation en→de/fr/cs (TowerVision eval),custom task (romrawinjp/multi30k test),⏭ Later stage,Postponed (decision 2026-09-15). When resumed: COMET is the likely metric (needs unbabel-comet + ~2 GB model); BLEU/chrF available via sacrebleu,–,
+General VQA,CoMMuTE,Resolving ambiguous source sentences with the image in translation (TowerVision eval),"custom task (Unbabel CoMMuTE, local copy)",⏭ Later stage,"Postponed (decision 2026-09-15). Needs: dataset copy from a personal HF cache (removed from the Hub) and a log-prob scorer, since contrastive scoring is unsupported by the vLLM backend",–,
+General VQA,Crossmodal-3600,Image captioning in 36 languages,–,⚖ Needs LLM judge,Caption quality needs an LLM judge or reference metrics we have not chosen yet,–,
+Alignment,HallusionBench,Visual hallucination and illusion robustness (yes/no),VLMEvalKit HallusionBench,🧩 Needs harness work,lmms-eval uses a GPT grader; VLMEvalKit's rule-based Y/N scoring needs our VLMEvalKit runner,51.4,
+Alignment,MM-MT-Bench,Multi-turn multimodal chat quality,–,⚖ Needs LLM judge,Scored 1-10 by an LLM judge; more meaningful after SFT,5.9,
+Alignment,MIA-Bench,"Following complex, layered instructions about images",–,⚖ Needs LLM judge,Scored by an LLM judge; more meaningful after SFT,83.6,
+Document Understanding,DocVQA,Question answering on scanned documents (ANLS),lmms-eval docvqa_val,✅ Verified,,93.3 (test),92.7 (val)
+Document Understanding,InfoVQA,"QA over infographics: layout, charts, text (ANLS)",lmms-eval infovqa_val,✅ Verified,,72.4 (test),72.6 (val)
+Document Understanding,AI2D (w. M.),Science diagram MCQ,lmms-eval ai2d,✅ Verified,,76.9,73.6
+Document Understanding,ChartQA,Chart reading and numeric reasoning (relaxed acc),lmms-eval chartqa,✅ Verified,,–,79.5
+Document Understanding,OCRBench,"OCR: text recognition, scene text, KIE, handwriting (/10)",lmms-eval ocrbench,✅ Verified,,85.8,86.1
+Document Understanding,OCRBench_v2 (en),"Harder OCR incl. localization and parsing, English split",lmms-eval ocrbench_v2,"🟡 Ready, not run",Next batch of image runs,56.3,
+Document Understanding,OCRBench_v2 (zh),"Harder OCR incl. localization and parsing, Chinese split",lmms-eval ocrbench_v2,"🟡 Ready, not run",Next batch of image runs (same task as the English split),53.0,
+Document Understanding,CC-OCR,"Multi-scene, multilingual OCR",lmms-eval cc_ocr,"🟡 Ready, not run",Next batch of image runs,72.8,
+Document Understanding,MTVQA,Multilingual text-in-image VQA,lmms-eval mtvqa,"🟡 Ready, not run",Next batch of image runs,–,
+Document Understanding,OmniDocBench (en/zh),"Full-page document parsing (text, tables, formulas, reading order); edit distance",–,⏭ Later stage,Needs page-to-markdown parsing output and its own scoring pipeline; no lmms-eval task,–,
+Document Understanding,CharXiv (DQ),Descriptive questions about charts from scientific papers,–,⚖ Needs LLM judge,Free-form answers graded by an LLM,62.3,
+Document Understanding,CharXiv (RQ),Reasoning questions about charts from scientific papers,–,⚖ Needs LLM judge,Free-form answers graded by an LLM,26.8,
+Document Understanding,MMLongBench-Doc,"QA over long, multi-page PDF documents",–,🎬 Long-context stage,Long-context stage: many pages do not fit 8K context; also needs an LLM judge,31.6,
+2D/3D Grounding,RefCOCO (avg),Referring-expression box grounding: mean ACC@0.5 over RefCOCO/+ val/testA/testB and RefCOCOg val/test,evals/vision/tasks/refcoco_rec1000 (group refcoco_rec1000),"🟡 Ready, not run","Pinned task in EuroVL's box format (training-style prompt, 0-1000 <|box_start|> boxes; upstream asks for 0-1 floats). Held-out: eval splits are image-disjoint from RefCOCO train; our shards' train-only content not verified",–,
+2D/3D Grounding,CountBench,Object counting,lmms-eval countbench,✅ Verified,,88.4,84.5
+2D/3D Grounding,ODinW-13,Open-vocabulary detection in the wild (mAP),lmms-eval odinw13,"🟡 Ready, not run",Same box-format check as RefCOCO; mAP eval is heavier,43.4,
+2D/3D Grounding,ARKitScenes,3D object grounding in real indoor scans,–,⏭ Later stage,3D box output is not trained in PA or planned SFT; no lmms-eval task,56.2,
+2D/3D Grounding,Hypersim,3D object grounding in photorealistic synthetic indoor scenes,–,⏭ Later stage,3D box output is not trained in PA or planned SFT; no lmms-eval task,12.0,
+2D/3D Grounding,SUNRGBD,3D object detection from RGB-D indoor images,–,⏭ Later stage,3D box output is not trained in PA or planned SFT; no lmms-eval task,33.8,
+Embodied / Spatial,ERQA,Embodied reasoning questions for robotics,–,⏭ Later stage,Embodied data is not part of PA or planned SFT,28.3,
+Embodied / Spatial,VSI-Bench,"Visual-spatial reasoning (distances, layouts) from indoor videos",lmms-eval vsibench,⏭ Later stage,Embodied/spatial data is not part of PA or planned SFT,53.9,
+Embodied / Spatial,EmbSpatialBench,Spatial relations from an embodied (egocentric) viewpoint,–,⏭ Later stage,Embodied data is not part of PA or planned SFT,69.2,
+Embodied / Spatial,RefSpatialBench,Pointing to locations described by spatial language,–,⏭ Later stage,Point output is not trained in PA or planned SFT,30.3,
+Embodied / Spatial,RoboSpatialHome,Spatial understanding for robot manipulation at home,VLMEvalKit,⏭ Later stage,Embodied data is not part of PA or planned SFT,49.1,
+Multi-Image,BLINK,"Core perception across multiple images (depth, correspondence, ...)",lmms-eval blink,✅ Verified,,53.8,51.6
+Multi-Image,MUIRBench,Multi-image understanding with interleaved images,evals/vision/tasks/muirbench_interleaved,✅ Verified,"Runs, but ~10 points below published; still investigating",47.4,37.0
+Video Understanding,MVBench,"Short-clip temporal understanding, 20 tasks",lmms-eval mvbench,✅ Verified,,61.7,57.3
+Video Understanding,Video-MME (w/o sub),"General video QA, short to long",lmms-eval videomme,🎬 Long-context stage,Long-context stage: medium/long splits need far more frames than 8K context allows (~30 frames); published score uses up to 2048 frames. ~389 GB download,61.9,
+Video Understanding,MLVU (M-Avg),Long-video understanding,lmms-eval mlvu_dev,🎬 Long-context stage,Long-context stage: long videos sampled to ~30 frames at 8K context mostly measure frame luck. ~346 GB download,68.3,
+Video Understanding,LVBench,Extreme long-video (hour-scale) QA; long-context eval,lmms-eval lvbench,🎬 Long-context stage,Long-context stage: hour-long videos at ~30 frames are near chance. Pipeline works (sharded: SHARD_TASK=lvbench SHARD_DOCS=1549 BATCH_SIZE=8),47.4,
+Video Understanding,Charades-STA,Temporal grounding of events in video (mIoU),lmms-eval charades_sta,"🟡 Ready, not run",Needs timestamp-output prompt check; video download not done yet,54.5,
+Video Understanding,VideoMMMU,Learning knowledge from lecture videos and applying it,lmms-eval videommmu,⚖ Needs LLM judge,Open answers need an LLM judge; also reasoning-heavy (see STEM note),41.9,
+Video Understanding,MMVU,"Expert-level, multi-discipline video understanding",lmms-eval mmvu,⚖ Needs LLM judge,Open answers need an LLM judge; also reasoning-heavy (see STEM note),–,
+Video Understanding,ViMUL-Bench MCQ,Culturally diverse video QA in 14 languages (fr/de/es/sv/ru/...),evals/vision/tasks/vimul_bench_mcq,✅ Verified,,–,48.6
+Video Understanding,ViMUL-Bench open-ended,Free-form version of ViMUL-Bench video QA in 14 languages,–,⚖ Needs LLM judge,Free-form answers graded by an LLM,–,
+Multi-Modal Coding,Design2Code,Turn a webpage screenshot into HTML/CSS,VLMEvalKit,⏭ Later stage,Needs rendering the generated code; not a target of the current training stage,–,
+Multi-Modal Coding,ChartMimic,Turn a chart image into plotting code,VLMEvalKit,⏭ Later stage,Needs executing the generated code; not a target of the current training stage,–,
+Multi-Modal Coding,UniSVG,Understanding and generating SVG graphics,VLMEvalKit,⏭ Later stage,Needs rendering SVG output; not a target of the current training stage,–,
+Multi-Modal Agent,ScreenSpot Pro,Locating UI elements in professional desktop software,–,⏭ Later stage,GUI grounding is not trained in PA or planned SFT,48.5,
+Multi-Modal Agent,OSWorldG,GUI element grounding on OSWorld screens,–,⏭ Later stage,GUI grounding is not trained in PA or planned SFT,46.1,
+Multi-Modal Agent,AndroidWorld,Completing tasks in a live Android environment,–,⏭ Later stage,Needs an interactive Android emulator and agent training,36.4,
+Multi-Modal Agent,OSWorld,Completing tasks in a live desktop OS,–,⏭ Later stage,Needs an interactive desktop environment and agent training,–,
+Multi-Modal Agent,WindowsAA,Completing tasks in Windows (Windows Agent Arena),–,⏭ Later stage,Needs an interactive Windows environment and agent training,–,
+Text: Instruction Following,IFEval,"Verifiable format constraints (length, keywords, JSON, ...)",lm-eval ifeval,✅ Verified,,–,69.7
+Text: Instruction Following,IFBench,"Harder, out-of-distribution verifiable constraints",evals/text/tasks/ifbench,✅ Verified,,–,18.0
+Text: Knowledge,MMLU,57-subject general knowledge MCQ,lm-eval mmlu,✅ Verified,Setup still to decide: 0-shot default vs 5-shot vs generative,–,52.8
+Text: Knowledge,MMLU-Pro,Harder 10-option knowledge + reasoning MCQ,lm-eval mmlu_pro,✅ Verified,,–,44.3
+Text: Knowledge,GPQA (main),Graduate-level science questions,lm-eval gpqa_main_zeroshot,✅ Verified,,–,25.7
+Text: Mathematical Reasoning,TBD,"Candidates: GSM8K, MATH-500, AIME",lm-eval,"🟡 Ready, not run",Benchmarks not selected yet,,
+Text: Coding,TBD,"Candidates: HumanEval+, MBPP+, LiveCodeBench",lm-eval,"🟡 Ready, not run",Benchmarks not selected yet,,
+Text: Multilingual,TBD,"Candidates: Global-MMLU, INCLUDE, MGSM, Belebele (EU-language subsets)",lm-eval,"🟡 Ready, not run",Benchmarks not selected yet,,
+PA caption quality,Caption pairwise judge (image_eval_100),Compare PA checkpoints' captions with an A/B/tie vision LLM judge,evals/caption_judge,✅ Verified,,,

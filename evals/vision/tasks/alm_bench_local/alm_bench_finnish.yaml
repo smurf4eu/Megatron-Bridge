@@ -1,0 +1,3 @@
+task: "alm_bench_finnish"
+test_split: Finnish
+include: _alm_bench_template.yaml

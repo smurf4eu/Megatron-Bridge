@@ -1,0 +1,7 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mathvista/mathvista_testmini_format.yaml + utils.py.
+
+Changes:
+- Answer extraction is rule-based (RuleMathVistaEvaluator.extract_answer): upstream shortcuts, then the last option
+  letter (multi_choice), the last [...] (list), or the last number (integer/float). Upstream calls GPT here.
+- Metric renamed to mathvista_rule_accuracy so it cannot be confused with the GPT-extracted llm_as_judge_eval.
+- Prompt ("format-prompt", 0-shot), answer normalization, safe_equal and aggregation are imported unchanged.

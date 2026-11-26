@@ -1,0 +1,26 @@
+# CVQA, EU official languages (bg, ga, ro, es, pt; 3,341 questions), local-language prompt. Partly contaminated
+# (24-41 images shared with CulturalGround, kept and flagged). See utils.py / SOURCE.txt.
+task: cvqa_eu
+dataset_path: parquet
+dataset_kwargs:
+  data_files:
+    test: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/cvqa/data/test-*.parquet
+test_split: test
+output_type: generate_until
+process_docs: !function utils.cvqa_eu_process_docs
+doc_to_visual: !function utils.cvqa_doc_to_visual
+doc_to_text: !function utils.cvqa_doc_to_text
+doc_to_target: Label
+process_results: !function utils.cvqa_process_results
+generation_kwargs:
+  max_new_tokens: 16
+  temperature: 0
+  do_sample: false
+  top_p: 1.0
+  num_beams: 1
+metric_list:
+  - metric: cvqa_eu_acc
+    aggregation: !function utils.cvqa_eu_aggregate
+    higher_is_better: true
+metadata:
+  - version: 0.0

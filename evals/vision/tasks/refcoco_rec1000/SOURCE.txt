@@ -1,0 +1,17 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/{refcoco,refcoco+,refcocog}/*_bbox_rec_* (identical templates
+and utils_rec.py apart from dataset_path).
+
+Changes:
+- Prompt: training-style "Where is {expression}? Give its bounding box." (EuroVL grounding data, energon
+  image/grounding/refcoco_ground). Upstream asks for normalized 0-1 floats in square brackets.
+- Parser (utils.parse_box): <|box_start|>(x1,y1),(x2,y2)<|box_end|> / "(x1,y1),(x2,y2)" / JSON bbox_2d /
+  [x1,y1,x2,y2]. Coordinates are 0-1000 unless all four are <= 1. One deterministic rule, no max-over-scales.
+  Upstream parses only [a,b,c,d] and treats it as 0-1.
+- generation_kwargs: max_new_tokens 128, greedy (upstream: until "ASSISTANT:").
+- Preprocessing and IoU / ACC@t / Center_ACC aggregations imported unchanged from upstream utils_rec.
+
+Task naming: refcoco+ is spelled refcocoplus_* here. "RefCOCO (avg)" in the results sheet = mean ACC@0.5 over the
+8 splits (RefCOCO/+ val/testA/testB, RefCOCOg val/test), matching common reporting.
+
+Held-out note: EuroVL trains on refcoco_ground (RefCOCO/+/g). Evaluation uses val/test splits, which RefCOCO keeps
+image-disjoint from train. That our training shards contain only train-split images was not verified.

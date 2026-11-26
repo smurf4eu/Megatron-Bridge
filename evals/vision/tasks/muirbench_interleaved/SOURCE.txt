@@ -1,0 +1,1 @@
+# Copy of lmms-eval tasks/muirbench/muirbench.yaml (commit 2b8eb1a5) + interleaved doc_to_messages

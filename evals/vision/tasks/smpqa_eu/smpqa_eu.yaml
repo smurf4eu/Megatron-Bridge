@@ -1,0 +1,32 @@
+# SMPQA (WueNLP/SMPQA), English + EU languages of the release (en, de, it): 100 synthetic bar/pie charts per
+# language, 8 yes/no grounding + 5 label-reading questions each = 3,900 docs. Rule-scored; see utils.py.
+# Offline: flattened from the released smpqa.zip into one jsonl (2026-10-21, login node).
+task: smpqa_eu
+dataset_path: json
+dataset_kwargs:
+  data_files:
+    test: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/smpqa/smpqa_eu.jsonl
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.smpqa_doc_to_visual
+doc_to_text: !function utils.smpqa_doc_to_text
+doc_to_target: answer
+process_results: !function utils.smpqa_process_results
+generation_kwargs:
+  max_new_tokens: 32
+  temperature: 0
+  do_sample: false
+  top_p: 1.0
+  num_beams: 1
+metric_list:
+  - metric: smpqa_acc
+    aggregation: !function utils.smpqa_aggregate_acc
+    higher_is_better: true
+  - metric: smpqa_grounding
+    aggregation: !function utils.smpqa_aggregate_grounding
+    higher_is_better: true
+  - metric: smpqa_reading
+    aggregation: !function utils.smpqa_aggregate_reading
+    higher_is_better: true
+metadata:
+  - version: 0.0

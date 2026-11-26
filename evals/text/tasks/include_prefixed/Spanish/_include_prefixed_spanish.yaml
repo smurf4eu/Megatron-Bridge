@@ -1,0 +1,11 @@
+group: include_prefixed_spanish
+task:
+- include_prefixed_spanish_stem
+- include_prefixed_spanish_social_science
+- include_prefixed_spanish_arts_humanities
+- include_prefixed_spanish_health_oriented_education
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

@@ -1,0 +1,35 @@
+# VisuLogic, direct arm of the chain-of-thought A/B. Loaded from the local HF hub snapshot so it works offline
+# (same data_files as tasks/visulogic_local). Only post_prompt differs between the arms.
+dataset_path: json
+dataset_kwargs:
+  data_files: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/hub/datasets--VisuLogic--VisuLogic/snapshots/3e483f8cca0bc766ecc5f70299f2b8a34b5035ca/data.jsonl
+task: "cotab_visulogic_direct"
+test_split: train
+output_type: generate_until
+doc_to_visual: !function utils.visulogic_doc_to_visual
+doc_to_text: !function utils.visulogic_doc_to_text
+doc_to_target: !function utils.visulogic_doc_to_target
+process_results: !function utils.visulogic_cotab_process_results
+generation_kwargs:
+  max_new_tokens: 16384
+  temperature: 0
+metric_list:
+  - metric: cot_acc
+    aggregation: !function utils.agg_acc
+    higher_is_better: true
+  - metric: cot_acc_upstream
+    aggregation: !function utils.agg_acc_upstream
+    higher_is_better: true
+  - metric: cot_commit_rate
+    aggregation: !function utils.agg_commit_rate
+    higher_is_better: true
+  - metric: cot_median_chars
+    aggregation: !function utils.agg_median_chars
+    higher_is_better: false
+metadata:
+  version: 0.0
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    # Verbatim from tasks/visulogic_local (upstream VisuLogic default).
+    post_prompt: "\nAnswer with the option letter only."

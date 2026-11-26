@@ -1,0 +1,3 @@
+task: "alm_bench_hungarian"
+test_split: Hungarian
+include: _alm_bench_template.yaml

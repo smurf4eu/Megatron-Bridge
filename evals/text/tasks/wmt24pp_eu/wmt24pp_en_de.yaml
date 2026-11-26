@@ -1,0 +1,6 @@
+task: wmt24pp_en_de
+include: _wmt24pp_template_yaml
+dataset_kwargs:
+  data_files:
+    train: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/wmt24pp/en-de_DE.jsonl
+doc_to_text: "Translate the following English text into German. Reply with the translation only.\n\nEnglish: {{source}}\nGerman:"

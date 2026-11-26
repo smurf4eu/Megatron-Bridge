@@ -1,0 +1,13 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mantis/ (utils.py copied unchanged).
+
+Only change vs upstream: generation_kwargs temperature 0.2 / do_sample True -> temperature 0 / do_sample False
+(greedy), task renamed mantis -> mantis_local. lmms-eval's vLLM backend honours a task's temperature, so the
+upstream task would SAMPLE. Scoring (multiple-choice letter / short-answer match) is upstream's, rule-based.
+max_new_tokens 64 is below the vLLM backend's 4096 floor and is therefore not effective unless
+EXTRA_MODEL_ARGS lowers it (see run_lmms_eval.sh); runs here use the floor like every other task.
+
+Second metric `mantis_score_letter` (added 2026-10-13): upstream get_option() takes the FIRST alphabetic character
+of the response, so "The correct answer is (C) Three." parses as "T" and is scored wrong. That hit 61/202 MC
+responses of Qwen3-VL-2B (30%), most of them actually correct. mantis_score_letter is identical except that, for MC
+questions, it first looks for "answer is (X)" (last), a leading "(X)"/"X.", then the last "(X)" in the response.
+`mantis_score` (upstream) is still written alongside it.

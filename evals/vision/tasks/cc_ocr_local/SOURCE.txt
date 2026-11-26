@@ -10,3 +10,7 @@ with every Chinese subset +5 to +16 and Latin-script subsets 64.4 -> 66.5. The p
 short-answer tasks it costs DocVQA -0.33 and ChartQA -0.60 (it adds units and reformats: "2" -> "2%"). It is set on
 the task, so every model evaluated on this task (including the Qwen3-VL-2B reference) gets the same setting.
 vLLM's repetition_penalty also penalises tokens that appear in the prompt.
+
+cc_ocr_multi_scene_ocr_nozh.yaml (2026-10-21): lookup-only alias of upstream cc_ocr_multi_scene_ocr for the dashboard's
+EN+EU CC-OCR score (Chinese subsets zh_scene/zh_doc/zh_vertical/zh_handwriting/zh_dense dropped, 2,000 of 2,750 docs
+kept), produced from stored samples by evals/common/rescore_cc_ocr_nozh.py. Never run as an eval.

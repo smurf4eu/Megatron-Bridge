@@ -1,0 +1,19 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mmmu/mmmu_val.yaml + _default_template_yaml.
+
+Changes:
+- max_new_tokens 16384 (upstream _default_template_yaml: 128). Full run (job 2094381) on Qwen3-VL-2B-Instruct
+  showed 452/900 (50%) of responses over 400 chars, well beyond what 128 (effectively max(128, 1024) under
+  lmms-eval's vLLM wrapper) tokens allows -- verbose chains of thought, some degenerating into repetition loops,
+  that never reach a clean answer letter/phrase.
+- Dropped the qwen3_vl-specific prompt kwargs variant (upstream only auto-selects it when `--model` is literally
+  named "qwen3_vl"; our generic `--model vllm` backend never picks it up regardless of which checkpoint is loaded).
+  Same default prompt for every model, consistent with every other _local task in this directory.
+- doc_to_visual, doc_to_text, doc_to_messages, process_results, aggregation: upstream, unchanged.
+
+Known, not fixed here: upstream's shared `parse_mmmu_multi_choice_response` (lmms_eval/tasks/_task_utils/
+mmmu_mcq_utils.py) does tiered substring matching that can misparse a clearly-lettered answer when another
+option's text happens to start with a bare word matching an earlier letter (e.g. response "F. A warning" parses as
+"A", because the tier-2 "letter + space" check matches "A " inside "A warning" before the tier-3 "letter + period"
+check would correctly catch "F."). Measured on mmmu_pro_standard (job 2094381 samples): 54/1730 (3.1%) of docs.
+Small, and shared with every other user of this canonical parser (this is the official MMMU eval script's own
+logic) -- not something to diverge from the standard protocol for.

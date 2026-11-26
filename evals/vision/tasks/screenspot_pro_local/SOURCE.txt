@@ -1,0 +1,3 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/screenspot_pro/.
+Changes vs upstream: doc_to_text/doc_to_messages drop the "[0, 1] normalized" requirement, and
+process_results accepts the model's native 0-1000 coordinate grid. Aggregations are upstream's.

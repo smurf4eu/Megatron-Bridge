@@ -1,0 +1,10 @@
+group: include_prefixed_german
+task:
+- include_prefixed_german_stem
+- include_prefixed_german_social_science
+- include_prefixed_german_driving_license
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

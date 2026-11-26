@@ -1,0 +1,26 @@
+dataset_path: ling99/OCRBench_v2
+dataset_kwargs:
+  token: True
+task: "ocrbench_v2_en_local"
+test_split: test
+output_type: generate_until
+# English docs only (7,400 of 10,000); see utils.ocrbench_v2_process_docs_en. Same as ocrbench_v2_local otherwise.
+process_docs: !function utils.ocrbench_v2_process_docs_en
+doc_to_visual: !function utils.ocrbench_v2_doc_to_visual
+doc_to_text: !function utils.ocrbench_v2_doc_to_text
+doc_to_target: !function utils.ocrbench_v2_doc_to_target
+generation_kwargs:
+  # Upstream: 128. Long-output types (full-page OCR, document/table/chart parsing, spotting) need far more;
+  # see utils.py for why 8192 and why this stays greedy.
+  max_new_tokens: 8192
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+process_results: !function utils.ocrbench_v2_process_results
+metric_list:
+  - metric: ocrbench_v2_accuracy_en
+    aggregation: !function utils.ocrbench_v2_aggregate_accuracy_en
+    higher_is_better: true
+metadata:
+  - version: 0.0

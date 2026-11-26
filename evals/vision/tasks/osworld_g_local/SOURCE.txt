@@ -1,0 +1,4 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/osworld_g/.
+Changes vs upstream: doc_to_text/doc_to_messages drop the coordinate-space sentence, and
+to_absolute_point accepts the model's native 0-1000 grid (refusal sentinels pass through). Aggregations
+are upstream's.

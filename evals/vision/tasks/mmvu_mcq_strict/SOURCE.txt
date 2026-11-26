@@ -1,0 +1,14 @@
+Derived from mmvu_mcq_local (itself lmms-eval commit 2b8eb1a5 lmms_eval/tasks/mmvu/mmvu_val.yaml filtered to its
+625 multiple-choice docs).
+
+Only change vs mmvu_mcq_local: process_results scores the A-E letter the response OPENS with
+(`mmvu_strict_letter`; "Answer: X", "(X)", "The answer is X" allowed in front), and the task is renamed
+mmvu_mcq_local -> mmvu_mcq_strict. Upstream's rule scorer credits the gold letter appearing ANYWHERE in the
+response (a plain upper-cased substring test plus one shared key word), so "E: ...urban public transportation..."
+scores correct for gold B. Qwen3-VL-2B answers "X: option text" and read 60.5 instead of 56.3; EuroVL from it5500
+on answers a bare letter and is unchanged (it18615 49.6). Stock-credited responses the strict rule rejects are all
+wrong answers; the strict rule never credits a response the stock one rejected. Prompt, generation settings and
+aggregation are upstream's.
+
+The 2026-10-16 numbers were re-scored from the stored `mmvu_mcq_local` samples with no GPU
+(evals/common/rescore_mmvu_strict.py), not re-generated.

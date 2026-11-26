@@ -1,0 +1,3 @@
+Derived from lm-evaluation-harness lm_eval/tasks/mbpp/{mbpp_instruct,mbpp_plus_instruct}.yaml.
+Only change vs upstream: utils.build_predictions uses a code extractor that returns the response unchanged
+when it contains no fenced block, instead of consuming the first word of the code as a language tag.

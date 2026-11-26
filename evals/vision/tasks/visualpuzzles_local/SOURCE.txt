@@ -1,0 +1,11 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/VisualPuzzles/VisualPuzzles_direct.yaml.
+
+Changes:
+- max_new_tokens 16384 (upstream 4096). Found via a response-audit fork (2026-09-28): 387/1168 (33%) of
+  Qwen3-VL-2B-Instruct's responses on the full run (job 2094381) were truncated exactly at the 4096-token
+  ceiling; truncated docs scored 26.4% vs 32.8% for non-truncated ones. Same class of bug as the MMMU/MathVision/
+  VisuLogic budget fixes earlier this session, just never applied here since this task had no `_local` override.
+- doc_to_visual, doc_to_text, process_results, aggregation: upstream, unchanged. (Initially suspected a
+  None-safety crash in VisualPuzzles_process_result's pred.lower() call -- ruled out on reading the full
+  parse_response: its final fallback is random.choice(all_choices), never None. Same random-guess-on-parse-
+  failure shape as the shared MMMU parser found earlier this session; not fixed, for the same reason.)

@@ -1,0 +1,7 @@
+SMPQA, WueNLP/SMPQA on the Hugging Face Hub (Centurio paper, arXiv 2501.05122), Apache-2.0.
+Local copy: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/smpqa/ (smpqa.zip unpacked under raw/, generator under
+generate/). smpqa_eu.jsonl = the en/de/it annotations flattened one question per line (3,900), with image paths.
+
+Prompts and scorer are ours (the release ships data and a generator, no harness): grounding = first word yes/no;
+reading = normalised exact match of the label. Other EU languages need new plots: generate/generate_data.py renders
+the same configs with any language's word list (frekwencja/most-common-words-multilingual).

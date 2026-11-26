@@ -1,0 +1,5 @@
+task: xgqa_pt
+include: _xgqa_template_yaml
+dataset_kwargs:
+  data_files:
+    test: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/xgqa/data/pt-00000-of-00001.parquet

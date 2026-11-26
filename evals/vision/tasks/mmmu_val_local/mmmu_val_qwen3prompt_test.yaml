@@ -1,0 +1,27 @@
+dataset_path: lmms-lab-encoder/MMMU
+task: "mmmu_val_qwen3prompt_test"
+test_split: validation
+output_type: generate_until
+doc_to_visual: !function utils.mmmu_doc_to_visual
+doc_to_text: !function utils.mmmu_doc_to_text
+doc_to_target: "answer"
+doc_to_messages: !function utils.mmmu_doc_to_messages
+process_results: !function utils.mmmu_process_results
+generation_kwargs:
+  max_new_tokens: 16384
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function utils.mmmu_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  # EXPERIMENT (not the tracked mmmu_val_local task): use upstream's qwen3_vl prompt format as the *default*
+  # regardless of --model, since our harness's model_name ("vllm") never matches the "qwen3_vl" dict key that
+  # would normally auto-select it. Content copied verbatim from lmms_eval/tasks/mmmu/mmmu_val.yaml's qwen3_vl
+  # block -- "Adapted from Qwen3-VL Technical Report" per upstream's own doc_to_text_qwen3vl docstring.
+  default:
+    format: "qwen3_vl"
+    pre_prompt: "Question: "
+    post_prompt: "Answer with the option letter only."
+    open_ended_prompt: "Please select the correct answer from the options above."
+metadata:
+  version: 0.0

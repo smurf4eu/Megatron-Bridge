@@ -1,0 +1,3 @@
+task: "alm_bench_irish"
+test_split: Irish
+include: _alm_bench_template.yaml

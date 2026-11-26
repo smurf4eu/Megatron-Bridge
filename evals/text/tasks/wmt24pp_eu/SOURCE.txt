@@ -1,0 +1,4 @@
+WMT24++, google/wmt24pp on the Hugging Face Hub (Deutsch et al. 2025, Apache-2.0): WMT24 en->X extended to 55 targets,
+998 paragraph-level segments per pair over 4 domains (news, literary, social, speech), post-edited references.
+Local copy: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/wmt24pp/en-*.jsonl (21 EU pairs, 2026-10-30).
+Chosen over FLORES-200 because FLORES is gated (owner's decision 2026-10-30). Prompt is ours; metric corpus chrF.

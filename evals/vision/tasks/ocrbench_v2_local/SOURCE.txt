@@ -1,0 +1,3 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/ocrbench_v2/.
+Only change vs upstream: generation_kwargs.max_new_tokens 128 -> 8192. The `tag: public_eval_seed2_family`
+entry is dropped so this task does not join upstream's group aggregation. All scoring is upstream's.

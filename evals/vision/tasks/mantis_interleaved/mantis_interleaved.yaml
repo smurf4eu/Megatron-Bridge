@@ -1,0 +1,35 @@
+dataset_path: TIGER-Lab/Mantis-Eval
+task: mantis_interleaved
+dataset_kwargs:
+  token: True
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.mantis_doc_to_visual
+doc_to_text: !function utils.mantis_doc_to_text
+doc_to_messages: !function utils.mantis_doc_to_messages
+doc_to_target: !function utils.mantis_doc_to_target
+process_results: !function utils.mantis_process_results
+
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: ""
+
+# Greedy, unlike upstream (temperature 0.2, do_sample True): every other dashboard benchmark is greedy,
+# and a sampled 217-question benchmark would move by several points between identical checkpoints.
+generation_kwargs:
+  max_new_tokens: 64
+  temperature: 0
+  do_sample: False
+
+metric_list:
+  - metric: mantis_score
+    aggregation: !function utils.mantis_aggregation
+    higher_is_better: true
+  # Same scoring with explicit MC letter patterns ("answer is (C)", leading "(C)", last "(C)") -- see utils.py.
+  - metric: mantis_score_letter
+    aggregation: !function utils.mantis_aggregation
+    higher_is_better: true
+
+metadata:
+  - version: 0.0

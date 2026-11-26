@@ -1,0 +1,8 @@
+Kaleidoscope, CohereLabs/kaleidoscope on the Hugging Face Hub (arXiv 2504.07072), Apache-2.0; all questions in one
+`train` split, which the paper evaluates on. Cached: $HF_HOME/hub/datasets--CohereLabs--kaleidoscope (+ data.zip).
+utils.py is lmms-eval's tasks/kaleidoscope/utils.py verbatim, plus kaleidoscope_eu_process_docs at the end.
+Scoring: the stored responses are re-scored offline both strict (the paper's JSON / <ANSWER> / bare-letter parser)
+and lenient (shared MCQ extractor), so a format slip is visible rather than counted as a wrong answer.
+Contamination: image/science/kaleidoscope IS this benchmark; weight 0 in mixture.yaml since 2026-10-14 decontam.
+The Quokka runs (launched 2026-10-26 from PA) never saw it; eurovl-qwen3/sft-full-mix did -- never report it.
+data.zip names: 534 members are stored as UTF-8 without the zip UTF-8 flag (decoded as cp437 by zipfile); utils.py maps them back (_utf8_name_map, 2026-10-31) -- the first run of all three models failed on one such image.

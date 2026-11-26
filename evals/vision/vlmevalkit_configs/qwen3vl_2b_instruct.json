@@ -1,0 +1,46 @@
+{
+  "model": {
+    "Qwen3-VL-2B-Instruct": {
+      "class": "Qwen3VLChat",
+      "model_path": "/e/scratch/e-ext-2025e01-100/eurovl/models/Qwen3-VL-2B-Instruct",
+      "max_new_tokens": 16384,
+      "top_p": 0.8,
+      "top_k": 20,
+      "temperature": 0.7,
+      "repetition_penalty": 1.0,
+      "presence_penalty": 1.5,
+      "use_vllm": true,
+      "gpu_utils": 0.85
+    }
+  },
+  "data": {
+    "MMBench_DEV_EN_V11": {
+      "class": "ImageMCQDataset",
+      "dataset": "MMBench_DEV_EN_V11"
+    },
+    "MMBench_DEV_CN_V11": {
+      "class": "ImageMCQDataset",
+      "dataset": "MMBench_DEV_CN_V11"
+    },
+    "HallusionBench": {
+      "class": "ImageYORNDataset",
+      "dataset": "HallusionBench"
+    },
+    "WeMath": {
+      "class": "WeMath",
+      "dataset": "WeMath"
+    },
+    "UniSVG": {
+      "class": "UniSVG",
+      "dataset": "UniSVG"
+    },
+    "ChartMimic_v1_direct": {
+      "class": "ChartMimic",
+      "dataset": "ChartMimic_v1_direct"
+    },
+    "ChartMimic_v1_customized": {
+      "class": "ChartMimic",
+      "dataset": "ChartMimic_v1_customized"
+    }
+  }
+}

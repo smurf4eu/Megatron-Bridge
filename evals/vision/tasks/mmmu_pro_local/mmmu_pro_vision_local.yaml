@@ -1,0 +1,22 @@
+task: "mmmu_pro_vision_local"
+dataset_path: MMMU/MMMU_Pro
+dataset_name: vision
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.mmmu_pro_doc_to_visual
+doc_to_text: !function utils.mmmu_pro_doc_to_text
+doc_to_target: "{{answer}}"
+generation_kwargs:
+  # Upstream: 256. Multi-step questions need room to reason before the letter.
+  max_new_tokens: 16384
+process_results: !function utils.mmmu_pro_local_process_results
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function utils.mmmu_pro_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: "Answer with the option letter from the given choices directly."
+metadata:
+  version: 0.0

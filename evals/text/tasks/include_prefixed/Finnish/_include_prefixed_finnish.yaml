@@ -1,0 +1,12 @@
+group: include_prefixed_finnish
+task:
+- include_prefixed_finnish_stem
+- include_prefixed_finnish_arts_humanities
+- include_prefixed_finnish_social_science
+- include_prefixed_finnish_health_oriented_education
+- include_prefixed_finnish_applied_science
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

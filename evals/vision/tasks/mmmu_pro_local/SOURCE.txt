@@ -1,0 +1,43 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mmmu_pro/mmmu_pro_vision.yaml,
+lmms_eval/tasks/mmmu_pro/mmmu_pro_standard.yaml + _default_template_yaml.
+
+Changes (mmmu_pro_vision_local):
+- process_results parses the option letter with the official MMMU parser whenever `options` exist. Upstream requires
+  `question` too, which vision docs lack, so every vision sample scored 0 (smoke run 1810735: 1/20 "correct" by accident).
+- max_new_tokens 16384 (upstream 256).
+- Dropped model-specific prompt overrides; default prompt for every model. Prompt, visuals and aggregation are
+  imported unchanged.
+
+Changes (mmmu_pro_standard_local, added later): only max_new_tokens 16384 (upstream 256) -- the standard config
+already had `question`, so upstream's own process_results parses fine there; `mmmu_pro_local_process_results`
+handles both configs generically (checks `"options" in doc`), reused as-is. Full run (job 2094381) on
+Qwen3-VL-2B-Instruct showed 871/1730 (50%) of `mmmu_pro_standard` responses over 200 chars with no clean answer
+letter, some degenerating into full-length repetition loops (verified: a hydrostatic-force question where the
+model repeated the same reasoning paragraph until cut off) -- the same truncation-driven undercounting as
+VisuLogic/MathVision/mmmu_val_local, not a genuine capability gap.
+
+Known, not fixed here (both configs): upstream's shared `parse_mmmu_multi_choice_response`
+(lmms_eval/tasks/_task_utils/mmmu_mcq_utils.py) mis-parses ~3% of clearly-lettered responses via tiered substring
+matching (e.g. "F. A warning" -> "A", because "A " inside "A warning" matches an earlier tier than "F."). Measured
+on mmmu_pro_standard: 54/1730 docs. Small and shared with every other user of this canonical parser -- not worth
+diverging from the standard protocol for.
+
+Chain-of-thought configs (added 2026-11-10): mmmu_pro_standard_cot_local, mmmu_pro_vision_cot_local, derived from
+lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mmmu_pro/mmmu_pro_{standard,vision}_cot.yaml.
+- Prompt, images, dataset and aggregation unchanged: the standard config keeps upstream's post_prompt ("Answer the
+  following multiple choice question. The last line of your response should be of the following format: 'Answer:
+  $LETTER' ... Think step by step before answering."), the vision config keeps upstream's literal doc_to_text ("Write
+  out the multiple-choice question in the image and then solve it. ..."). max_new_tokens 16384 as upstream's CoT
+  configs; temperature 0 written out (it is the chat-vLLM default, so upstream already ran greedy).
+- process_results is cot_utils.mmmu_pro_cot_local_process_results (new file cot_utils.py; utils.py is untouched). It
+  reads the letter the reply commits to with the chain-of-thought extractor shared with the cotab_* tasks
+  (cot_ab/utils.py: extract_option_letter, imported by path) and does so for BOTH configs. Upstream's
+  mmmu_pro_process_results needs `question`, which vision docs lack, so upstream mmmu_pro_vision_cot scores 0.0 for
+  every model (EuroVL-9B 28546 run 2026-11-08: 0.0 stored; 19.7 when its 1730 stored replies are re-scored). A reply
+  that commits to nothing scores wrong (no random.choice fallback).
+- Extra metrics: mmmu_acc_upstream (stock MMMU parser on the same replies, random fallback included), cot_commit_rate
+  and cot_median_chars (as in cotab_*).
+- Validated without a GPU on the 2026-11-08 EuroVL-9B 28546 replies (results/eurovl9b28546_min336_cot_vision_20261108_1652,
+  1730 docs per config): the new extractor agrees with evals/common/robust_mcq.py on 1722/1730 (standard) and 1720/1730
+  (vision) docs; 6 + 5 replies commit to no letter. Both tasks register in lmms-eval's TaskManager and their
+  !function references resolve.

@@ -1,0 +1,28 @@
+# WMT24++ EN -> 21 EU languages; dashboard score = mean corpus chrF over the 21.
+group: wmt24pp_eu
+task:
+  - wmt24pp_en_bg
+  - wmt24pp_en_cs
+  - wmt24pp_en_da
+  - wmt24pp_en_de
+  - wmt24pp_en_el
+  - wmt24pp_en_es
+  - wmt24pp_en_et
+  - wmt24pp_en_fi
+  - wmt24pp_en_fr
+  - wmt24pp_en_hr
+  - wmt24pp_en_hu
+  - wmt24pp_en_it
+  - wmt24pp_en_lt
+  - wmt24pp_en_lv
+  - wmt24pp_en_nl
+  - wmt24pp_en_pl
+  - wmt24pp_en_pt
+  - wmt24pp_en_ro
+  - wmt24pp_en_sk
+  - wmt24pp_en_sl
+  - wmt24pp_en_sv
+aggregate_metric_list:
+  - metric: chrf
+    aggregation: mean
+    weight_by_size: false

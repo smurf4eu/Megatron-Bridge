@@ -1,0 +1,10 @@
+group: include_prefixed_hungarian
+task:
+- include_prefixed_hungarian_stem
+- include_prefixed_hungarian_applied_science
+- include_prefixed_hungarian_social_science
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

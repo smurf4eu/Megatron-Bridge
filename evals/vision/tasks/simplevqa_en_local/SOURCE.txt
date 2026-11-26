@@ -1,0 +1,11 @@
+Derived from lmms-eval (third_party/lmms-eval/lmms_eval/tasks/simplevqa/_default_template_simplevqa_yaml + utils.py),
+dataset m-a-p/SimpleVQA (test, 2,025 items: 1,013 English + 1,012 Chinese). Added 2026-11-11.
+
+Changes:
+- English items only (process_docs filters language == "EN"; EU-languages-only rule).
+- One prompt for every model: the upstream default post_prompt "\nAnswer the question using a short phrase."
+  (upstream's qwen3_vl override dropped, as in the other *_local tasks).
+- max_new_tokens 4096 (upstream 32), greedy.
+- Rule-based scoring only (no LLM judge, the official SimpleVQA protocol uses one): exact (upstream EvalAI
+  exact match), contains (gold phrase inside a short reply), f1 (token F1). See utils.py.
+- simplevqa_en_atomic_local: the same images with each item's atomic_question (recognition step), gold atomic_fact.

@@ -1,0 +1,3 @@
+test_split: location
+task: "refspatial_location_local"
+include: _refspatial_local_template.yaml

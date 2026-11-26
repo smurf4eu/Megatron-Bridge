@@ -1,0 +1,30 @@
+# Upstream mmmu_pro_vision_cot (lmms-eval 2b8eb1a5) with the reply scored from its committed "Answer: X" line.
+# Upstream scores 0.0 for every model here (vision docs have no `question`); see SOURCE.txt.
+task: "mmmu_pro_vision_cot_local"
+dataset_path: MMMU/MMMU_Pro
+dataset_name: vision
+test_split: test
+output_type: generate_until
+doc_to_visual: !function utils.mmmu_pro_doc_to_visual
+doc_to_text: "Write out the multiple-choice question in the image and then solve it. The last line of your response should be of the following format: 'Answer: $LETTER' (without quotes) where LETTER is one of options. Think step by step before answering."
+doc_to_target: "{{answer}}"
+generation_kwargs:
+  # Upstream's CoT budget. Greedy is the chat-vLLM default; stated explicitly here.
+  max_new_tokens: 16384
+  temperature: 0
+process_results: !function cot_utils.mmmu_pro_cot_local_process_results
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function utils.mmmu_pro_aggregate_results
+    higher_is_better: true
+  - metric: mmmu_acc_upstream
+    aggregation: !function utils.mmmu_pro_aggregate_results
+    higher_is_better: true
+  - metric: cot_commit_rate
+    aggregation: !function cot_utils.agg_commit_rate
+    higher_is_better: true
+  - metric: cot_median_chars
+    aggregation: !function cot_utils.agg_median_chars
+    higher_is_better: false
+metadata:
+  version: 0.0

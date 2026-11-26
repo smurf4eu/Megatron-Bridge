@@ -1,0 +1,4 @@
+Custom task (no upstream lmms-eval/VLMEvalKit task exists) over sonalsannigrahi/alm-bench-lang-split.
+User decision 2026-09-15: multiple-choice only, rule-scored, per-language + EU mean.
+24 subtasks, one per EU official language. Gold answers that cannot be aligned to an option (88/1396, 6%)
+are dropped rather than fuzzy-matched; the count is printed per language at load time.

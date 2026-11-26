@@ -1,0 +1,4 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mtvqa/.
+Changes: process_docs uses Dataset.from_generator(writer_batch_size=50) instead of from_list -- upstream
+cannot load at all (ArrowInvalid: offset overflow, 2GB chunk limit, caused by duplicating each image across
+its QA pairs). Adds an mtvqa_score_eu metric averaging DE/FR/IT only, per the project's EU-languages rule.

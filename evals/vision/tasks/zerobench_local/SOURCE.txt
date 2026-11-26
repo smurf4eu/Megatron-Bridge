@@ -1,0 +1,3 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/zerobench/.
+Changes vs upstream: max_new_tokens 128 -> 16384, and a zerobench_subquestions_local task for the
+subquestions split (upstream defines only the main split). All scoring is upstream's.

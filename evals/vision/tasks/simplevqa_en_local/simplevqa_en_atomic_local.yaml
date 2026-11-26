@@ -1,0 +1,35 @@
+task: "simplevqa_en_atomic_local"
+dataset_path: m-a-p/SimpleVQA
+dataset_kwargs:
+  token: false
+test_split: test
+process_docs: !function utils.process_docs_en
+output_type: generate_until
+doc_to_visual: !function utils.simplevqa_doc_to_visual
+doc_to_text: !function utils.simplevqa_atomic_doc_to_text
+doc_to_target: "atomic_fact"
+process_results: !function utils.simplevqa_atomic_process_results
+generation_kwargs:
+  # Upstream 32. Set to the dashboard's 4,096 so a model that explains before answering is not cut off; the
+  # "contains" metric then refuses long replies, and the reply-length distribution is checked per model.
+  max_new_tokens: 4096
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+metric_list:
+  - metric: exact
+    aggregation: mean
+    higher_is_better: true
+  - metric: contains
+    aggregation: mean
+    higher_is_better: true
+  - metric: f1
+    aggregation: mean
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    pre_prompt: ""
+    post_prompt: "\nAnswer the question using a short phrase."
+metadata:
+  version: 0.0

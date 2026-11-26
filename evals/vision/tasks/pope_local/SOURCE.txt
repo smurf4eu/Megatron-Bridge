@@ -1,0 +1,11 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/pope/ (pope.yaml and utils.py copied).
+
+Only change vs upstream: the prediction is the lower-cased FIRST WORD of the response with punctuation dropped
+(`pope_first_word`), instead of the whole stripped response, and the task is renamed pope -> pope_local.
+Upstream scores by exact equality with "yes"/"no", so "No." counts as wrong AND drops out of the precision/recall
+counts. EuroVL answers "No."/"Yes." on 0-42% of POPE items depending on the checkpoint, which put its upstream
+accuracy at 50.5 at iteration 15000 against 88.4 on the first word. Qwen3-VL-2B answers a bare "Yes"/"No" (0%
+affected). Prompt, generation settings and aggregations are upstream's.
+
+The 2026-10-14 numbers were re-scored from the stored `pope` samples with no GPU
+(evals/common/rescore_pope_local.py), not re-generated.

@@ -1,0 +1,4 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mmvu/mmvu_val.yaml.
+Only change vs upstream: process_docs filters to question_type == "multiple-choice", so no document reaches
+the OpenAI-verifier path (which fails silently into a pessimistic rule score without an API key).
+Reported as MMVU-MCQ; not comparable to a published full-MMVU number.

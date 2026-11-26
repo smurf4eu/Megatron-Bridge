@@ -1,0 +1,4 @@
+dataset_path: lmms-lab-encoder/RefCOCOg
+task: refcocog_rec1000_test
+test_split: test
+include: _default_template_rec1000_yaml

@@ -1,0 +1,6 @@
+task: wmt24pp_en_cs
+include: _wmt24pp_template_yaml
+dataset_kwargs:
+  data_files:
+    train: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/wmt24pp/en-cs_CZ.jsonl
+doc_to_text: "Translate the following English text into Czech. Reply with the translation only.\n\nEnglish: {{source}}\nCzech:"

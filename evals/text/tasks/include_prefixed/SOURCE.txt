@@ -1,0 +1,5 @@
+INCLUDE (CohereForAI/include-base-44), 14 EU languages: lm-eval's tasks/include/default/<Language> copied with the
+task/group prefix renamed include_base_44_ -> include_prefixed_ and one change, `gen_prefix: The answer is` (the
+neutral assistant prefix of our mmlu_prefixed / belebele_prefixed / global_mmlu_prefixed). Without it, the stock
+option-likelihood format under the chat template is letter-biased: Qwen3-VL-2B-LM picked "C" for 65% of German items
+(19.4% accuracy, below chance) in the first run (qwen3vl2b_multiling_text_*), 2026-10-31.

@@ -1,0 +1,23 @@
+{
+  "model": {
+    "EuroVL-SFT-soup17000-18615": {
+      "class": "EuroVLChat",
+      "model_path": "/e/scratch/e-ext-2025e01-100/viveiros1/hf_models/eurovl_sft_soup17000-18615_vllm",
+      "max_new_tokens": 4096,
+      "temperature": 0.0,
+      "use_vllm": true,
+      "gpu_utils": 0.85,
+      "limit_mm_per_prompt": 8
+    }
+  },
+  "data": {
+    "ChartMimic_v1_direct": {
+      "class": "ChartMimic",
+      "dataset": "ChartMimic_v1_direct"
+    },
+    "ChartMimic_v1_customized": {
+      "class": "ChartMimic",
+      "dataset": "ChartMimic_v1_customized"
+    }
+  }
+}

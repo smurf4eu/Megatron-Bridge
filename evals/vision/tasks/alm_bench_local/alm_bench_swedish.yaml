@@ -1,0 +1,3 @@
+task: "alm_bench_swedish"
+test_split: Swedish
+include: _alm_bench_template.yaml

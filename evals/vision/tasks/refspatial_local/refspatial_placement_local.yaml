@@ -1,0 +1,3 @@
+test_split: placement
+task: "refspatial_placement_local"
+include: _refspatial_local_template.yaml

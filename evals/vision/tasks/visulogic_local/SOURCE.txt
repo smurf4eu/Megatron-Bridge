@@ -1,0 +1,8 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/visulogic/visulogic.yaml + _default_template_yaml.
+
+Changes:
+- dataset_path: json with data_files pointing at the local HF hub snapshot of VisuLogic/VisuLogic (rev 3e483f8c).
+  Upstream uses dataset_path VisuLogic/VisuLogic + data_files, which fails offline ("Couldn't find cache for
+  VisuLogic/VisuLogic for config 'default-data_files=data.jsonl'").
+- Dropped the qwen_vl-specific prompt override; the default prompt is used for every model.
+- doc_to_visual / doc_to_text / process_results / aggregation are imported unchanged from upstream utils.

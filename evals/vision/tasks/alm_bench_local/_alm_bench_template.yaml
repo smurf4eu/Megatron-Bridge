@@ -1,0 +1,21 @@
+dataset_path: sonalsannigrahi/alm-bench-lang-split
+output_type: generate_until
+process_docs: !function utils.alm_bench_process_docs
+doc_to_visual: !function utils.alm_bench_doc_to_visual
+doc_to_text: !function utils.alm_bench_doc_to_text
+doc_to_target: "alm_answer_letter"
+process_results: !function utils.alm_bench_process_results
+# Short answer by design: the prompt asks for a single letter. The vLLM floor is 4096, so the budget is set
+# via EXTRA_MODEL_ARGS=max_new_tokens=16 at run time -- a yaml cannot go below that floor.
+generation_kwargs:
+  max_new_tokens: 16
+  temperature: 0
+  top_p: 1.0
+  num_beams: 1
+  do_sample: false
+metric_list:
+  - metric: alm_bench_acc
+    aggregation: mean
+    higher_is_better: true
+metadata:
+  version: 0.0

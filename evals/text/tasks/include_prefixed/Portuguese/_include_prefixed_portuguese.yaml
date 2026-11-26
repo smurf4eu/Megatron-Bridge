@@ -1,0 +1,13 @@
+group: include_prefixed_portuguese
+task:
+- include_prefixed_portuguese_stem
+- include_prefixed_portuguese_social_science
+- include_prefixed_portuguese_arts_humanities
+- include_prefixed_portuguese_health_oriented_education
+- include_prefixed_portuguese_business_commerce
+- include_prefixed_portuguese_applied_science
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

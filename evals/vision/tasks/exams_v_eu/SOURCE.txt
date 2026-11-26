@@ -1,0 +1,6 @@
+EXAMS-V, MBZUAI/EXAMS-V on the Hugging Face Hub (ImageCLEF 2025 release), test split, 3,565 docs with answer keys.
+Local copy: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/exams_v/test-0000{0..3}-of-00004.parquet (2026-10-21).
+No dataset licence is stated on the card; used for evaluation only.
+
+Filtered to English + EU official languages (2,221 docs). Prompt and first-letter scorer are ours (no upstream
+lmms-eval task exists); see utils.py.

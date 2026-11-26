@@ -1,0 +1,13 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mathverse/mathverse_testmini.yaml.
+
+Changes:
+- process_results replicates MathVerseEvaluator.score_answer's quick_match=True branch (plain
+  model_response == answer string equality) directly, instead of calling it via MathVerseEvaluator. Upstream
+  hardcodes quick_match=False with no way to select the rule-based branch from the yaml, AND
+  MathVerseEvaluator.__init__ unconditionally builds an OpenAI client regardless of quick_match -- crashed a
+  real cluster job with no OPENAI_API_KEY set (job 2102543), even though quick_match never calls the client.
+  Offline test: correct answer -> 1, wrong answer -> 0.
+- doc_to_visual, doc_to_text, aggregation: upstream, unchanged.
+
+Expected: scores below GPT-extracted numbers, same caveat as mathvista_rule -- MathVerse's answers are free-form
+(not just MCQ), so exact string equality is stricter than a judge that accepts equivalent phrasings/forms.

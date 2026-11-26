@@ -1,0 +1,10 @@
+group: include_prefixed_croatian
+task:
+- include_prefixed_croatian_stem
+- include_prefixed_croatian_arts_humanities
+- include_prefixed_croatian_social_science
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

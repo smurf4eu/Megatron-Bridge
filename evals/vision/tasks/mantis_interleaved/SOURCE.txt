@@ -1,0 +1,9 @@
+Copy of mantis_local (itself lmms-eval commit 2b8eb1a5 lmms_eval/tasks/mantis, greedy) with one addition,
+`mantis_doc_to_messages`: each image is placed at its "<image>" marker instead of all images first with the
+literal markers left in the text (added 2026-10-28). Scoring is unchanged: mantis_score and mantis_score_letter.
+
+Why: for EuroLLM-based EuroVL, the literal text "<image>" tokenizes to its image-placeholder token (id 128000).
+mantis_local therefore fed surplus placeholder tokens with no image behind them, and EuroLLM-Quokka iter 7000
+answered 193/217 questions with an empty string (iter 2000 was still unaffected). Qwen3-based EuroVL tokenizes
+the marker as plain text. 212/217 rows have one marker per image; the 5 others keep images-first with the markers
+stripped. mantis_local numbers are kept as history; compare models on mantis_interleaved only.

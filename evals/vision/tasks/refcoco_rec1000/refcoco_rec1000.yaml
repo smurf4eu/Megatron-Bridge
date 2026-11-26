@@ -1,0 +1,10 @@
+group: refcoco_rec1000
+task:
+  - refcoco_rec1000_val
+  - refcoco_rec1000_testA
+  - refcoco_rec1000_testB
+  - refcocoplus_rec1000_val
+  - refcocoplus_rec1000_testA
+  - refcocoplus_rec1000_testB
+  - refcocog_rec1000_val
+  - refcocog_rec1000_test

@@ -188,7 +188,28 @@ slurm*.out
 sanity_check/
 
 # Eval harness outputs (downloaded media, generated captions, judge scores)
-evals/data/*
-!evals/data/.gitkeep
-evals/results/*
-!evals/results/.gitkeep
+evals/caption_judge/data/*
+!evals/caption_judge/data/.gitkeep
+evals/caption_judge/results/*
+!evals/caption_judge/results/.gitkeep
+# Benchmark suite: shared results sheet (binary) and third_party symlink to shared scratch
+evals/eurovl_benchmark_results.xlsx
+evals/third_party
+
+# Dashboard build output (~165 MB, 7.4k files). Symlinked to scratch on JUPITER: home is
+# inode-limited and this alone was ~7,300 of the 80,000 budget. Never commit it -- the symlink
+# resolves to a cluster-specific absolute path.
+evals/site/data
+# Dashboard staging copies, logs and page backups from refresh.sh / publishing.
+evals/site/.stage_*
+evals/site/index.html.bak-*
+# Generated report payloads (re-built by the report scripts) and the media symlink.
+evals/reports/simplevqa_en_artifact/
+evals/data/media
+
+# Local-only files at the repo root: core dumps, the HF export symlink, the job log.
+/core.*
+/hf_export
+/JOBS.txt
+# Old name kept as a local link for running sessions
+evals/site/DATA_LAYOUT.md

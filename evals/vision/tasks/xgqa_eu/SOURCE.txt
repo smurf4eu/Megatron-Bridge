@@ -1,0 +1,5 @@
+xGQA, floschne/xgqa on the Hugging Face Hub (Pfeiffer et al. 2022, CC-BY-4.0): GQA test-dev-balanced, 9,666 questions
+per language, translated; gold answers stay in English. EU languages of the release: en, de, pt (bn/id/ko/ru/zh unused).
+Local copy: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/xgqa/data/{en,de,pt}-00000-of-00001.parquet
+(2026-10-30, login node). Prompt and scorer are ours (no lmms-eval task exists); see utils.py.
+In-domain: GQA train (gqa) and our GQA-derived eurovl_spatial_gqa_lr_mcq are in the mixture -> caveat in_domain.

@@ -1,0 +1,19 @@
+{
+ "_note": "Benchmark items left out of the counted score for EVERY model (owner's A3 decisions, 2026-11-12). Found by the Multilinguality session reading the items; evidence in eval_work/multiling/REPORT.md section 7 and text_misses/mgsm_final.py. Read by build_site_data.py (rescore: mgsm_numfmt / item_drop). The stock companion keeps all items.",
+ "mgsm_native_cot_fr_local": {
+  "why": "French translation changes the answer (e.g. 84 'won 8 more' -> '_ fois plus', 128 '5 less' -> '5 fois moins'); hand-read list, not an exhaustive audit",
+  "doc_ids": [14, 20, 66, 84, 90, 110, 128, 136, 139, 156, 183, 239]
+ },
+ "mgsm_native_cot_de_local": {
+  "why": "German translation changes the answer (e.g. 94 'twelve less' -> 'zwölf Mal geringer'); hand-read list, not an exhaustive audit",
+  "doc_ids": [5, 17, 53, 70, 74, 87, 94, 95, 109, 120, 128, 172]
+ },
+ "mgsm_native_cot_es_local": {
+  "why": "Spanish translation changes the answer; hand-read list, not an exhaustive audit",
+  "doc_ids": [38, 93, 115]
+ },
+ "alm_bench_bulgarian": {
+  "why": "doc 21: gold says banitsa is from Germany (every 9B-class model answers Bulgaria); doc 23: gold 'M' over options A-J",
+  "doc_ids": [21, 23]
+ }
+}

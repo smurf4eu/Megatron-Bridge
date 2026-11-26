@@ -1,0 +1,3 @@
+task: "alm_bench_latvian"
+test_split: Latvian
+include: _alm_bench_template.yaml

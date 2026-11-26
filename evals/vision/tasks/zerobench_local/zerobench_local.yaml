@@ -1,0 +1,3 @@
+task: zerobench_local
+test_split: zerobench
+include: _zerobench_local_template.yaml

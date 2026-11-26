@@ -1,0 +1,3 @@
+task: "alm_bench_english"
+test_split: English
+include: _alm_bench_template.yaml

@@ -1,0 +1,12 @@
+group: include_prefixed_dutch
+task:
+- include_prefixed_dutch_arts_humanities
+- include_prefixed_dutch_stem
+- include_prefixed_dutch_social_science
+- include_prefixed_dutch_health_oriented_education
+- include_prefixed_dutch_applied_science
+aggregate_metric_list:
+- metric: acc
+  weight_by_size: true
+metadata:
+  version: 0.0

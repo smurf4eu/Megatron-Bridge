@@ -90,6 +90,8 @@ force-single-line = false
 "tests/*.py" = ["D101", "D103"]
 # Adapted vendor modeling files — docstrings not required
 "modeling_*.py" = ["D101", "D103"]
+# Eval-harness task adapters (lm-eval / lmms-eval task utils) — docstrings not required
+"evals/*/tasks/**/*.py" = ["D101", "D103"]
 
 [format]
 # Match black configuration

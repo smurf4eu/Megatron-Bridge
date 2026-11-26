@@ -1,0 +1,7 @@
+Derived from lmms-eval (commit 2b8eb1a5) lmms_eval/tasks/mathvision/mathvision_testmini.yaml + utils.py.
+
+Changes:
+- utils.py registers latex2sympy2_extended (pip: latex2sympy2_extended[antlr4_13_2], installed in envs/bench) as
+  the latex2sympy2 module before importing upstream, so eval_utils (is_number / is_equal / find_math_answer) loads
+  on Python 3.13. Upstream fails silently here and every sample crashes with NameError: is_number.
+- Prompt, answer parsing, scoring and aggregation are upstream's, imported unchanged.

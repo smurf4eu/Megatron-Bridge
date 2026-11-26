@@ -1,0 +1,35 @@
+# MMMU validation, cot arm of the chain-of-thought A/B. Identical to cotab_mmmu_val_direct
+# except for the instruction in lmms_eval_specific_kwargs. Dataset, images, decoding budget and scoring are shared.
+dataset_path: lmms-lab-encoder/MMMU
+task: "cotab_mmmu_val_cot"
+test_split: validation
+output_type: generate_until
+doc_to_visual: !function utils.mmmu_doc_to_visual
+doc_to_text: !function utils.mmmu_doc_to_text
+doc_to_target: "answer"
+doc_to_messages: !function utils.mmmu_doc_to_messages
+process_results: !function utils.mmmu_cotab_process_results
+generation_kwargs:
+  # Same budget in both arms: the CoT arm needs room to reason and the direct arm must not be handicapped.
+  max_new_tokens: 16384
+  temperature: 0
+metric_list:
+  - metric: cot_acc
+    aggregation: !function utils.agg_acc
+    higher_is_better: true
+  - metric: cot_acc_upstream
+    aggregation: !function utils.agg_acc_upstream
+    higher_is_better: true
+  - metric: cot_commit_rate
+    aggregation: !function utils.agg_commit_rate
+    higher_is_better: true
+  - metric: cot_median_chars
+    aggregation: !function utils.agg_median_chars
+    higher_is_better: false
+lmms_eval_specific_kwargs:
+  default:
+    prompt_type: "format"
+    multiple_choice_prompt: "Think step by step, then end your reply with your final answer on its own line in the format 'Answer: X', where X is the option letter."
+    open_ended_prompt: "Think step by step, then end your reply with your final answer on its own line in the format 'Answer: X', where X is a single word or phrase."
+metadata:
+  version: 0.0

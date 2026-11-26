@@ -1,0 +1,32 @@
+# Packaging for the out-of-tree vLLM plugin (see vllm_euro_vl/README.md) and its lmms-eval backend.
+#
+# This exists solely so the plugin is discoverable from vLLM's EngineCore process. vLLM loads
+# the `vllm.general_plugins` entry-point group in every process it spawns, and entry points are
+# resolved through installed distribution metadata -- a `ModelRegistry.register_model` call in
+# the parent process does not reach EngineCore. Installing this (`pip install -e .`) is what
+# lets EuroVL be served with vLLM's normal multiprocessing, instead of forcing
+# VLLM_ENABLE_V1_MULTIPROCESSING=0.
+#
+# It is deliberately NOT part of the Megatron-Bridge distribution: it declares no dependencies
+# (vLLM, torch and transformers all come from the serving environment it is installed into) and
+# it ships two packages. The second, `eurovl_lmms`, registers the `eurovl_video` lmms-eval backend
+# (native video through the plugin) through lmms-eval's `lmms_eval.models` entry-point group, the
+# only registration route that supports chat-style models.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vllm-euro-vl"
+version = "0.1.0"
+description = "Out-of-tree vLLM plugin that serves EuroVL (MoonViT + MLP connector + EuroLLM/Qwen3)"
+requires-python = ">=3.10"
+
+[project.entry-points."vllm.general_plugins"]
+euro_vl = "vllm_euro_vl:register"
+
+[project.entry-points."lmms_eval.models"]
+eurovl = "eurovl_lmms:manifests"
+
+[tool.setuptools]
+packages = ["vllm_euro_vl", "eurovl_lmms"]

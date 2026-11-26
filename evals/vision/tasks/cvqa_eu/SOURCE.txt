@@ -1,0 +1,9 @@
+CVQA, afaji/cvqa on the Hugging Face Hub (Romero et al., NeurIPS 2024 D&B); per-image licences in the data
+(CC BY-NC 880 of the EU-language rows, CC BY-SA / public domain the rest). Single `test` split with gold labels.
+Local copy: /e/scratch/e-ext-2025e01-100/eurovl/hf_cache/raw_multiling/cvqa/data/ (2026-10-30, login node).
+EU-language subsets (by language): Bulgarian-Bulgaria 371, Irish-Ireland 326, Romanian-Romania 302, Spanish x7
+countries 2,058, Portuguese-Brazil 284 = 3,341. Gold letters balanced (A/B/C/D 837/832/839/833).
+Overlap with SFT data: dHash + 32x32 thumbnail scan of all 8.54M CulturalGround images (culturalground_mcq + _oe,
+image/knowledge) vs these images, 2026-10-30, viveiros1/gap_analysis/cvqa_cg_overlap: 24 questions near-pixel-
+identical (Hamming <= 2, MAD <= 6), 41 at MAD <= 12, mostly Wikimedia images of people/dishes (ga 8, bg 7, es 5,
+ro 3). Kept in full and flagged partly_contaminated (owner's decision).

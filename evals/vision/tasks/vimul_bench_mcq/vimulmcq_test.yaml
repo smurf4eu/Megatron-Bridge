@@ -1,0 +1,16 @@
+group: vimulmcq_test
+task:
+- vimulmcq_english_test
+- vimulmcq_arabic_test
+- vimulmcq_bengali_test
+- vimulmcq_chinese_test
+- vimulmcq_french_test
+- vimulmcq_german_test
+- vimulmcq_hindi_test
+- vimulmcq_japanese_test
+- vimulmcq_russian_test
+- vimulmcq_sinhala_test
+- vimulmcq_spanish_test
+- vimulmcq_swedish_test
+- vimulmcq_tamil_test
+- vimulmcq_urdu_test

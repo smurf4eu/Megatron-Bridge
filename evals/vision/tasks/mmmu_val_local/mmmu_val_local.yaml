@@ -1,0 +1,23 @@
+dataset_path: lmms-lab-encoder/MMMU
+task: "mmmu_val_local"
+test_split: validation
+output_type: generate_until
+doc_to_visual: !function utils.mmmu_doc_to_visual
+doc_to_text: !function utils.mmmu_doc_to_text
+doc_to_target: "answer"
+doc_to_messages: !function utils.mmmu_doc_to_messages
+process_results: !function utils.mmmu_process_results
+generation_kwargs:
+  # Upstream (_default_template_yaml): 128. Instruct models reason before answering and get truncated mid-thought.
+  max_new_tokens: 16384
+metric_list:
+  - metric: mmmu_acc
+    aggregation: !function utils.mmmu_aggregate_results
+    higher_is_better: true
+lmms_eval_specific_kwargs:
+  default:
+    prompt_type: "format"
+    multiple_choice_prompt: "Answer with the option's letter from the given choices directly."
+    open_ended_prompt: "Answer the question using a single word or phrase."
+metadata:
+  version: 0.0

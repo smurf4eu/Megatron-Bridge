@@ -1,0 +1,5 @@
+# The subquestions split is the one the Results sheet tracks ("ZeroBench (sub)", published 13.2); upstream
+# ships no task for it, only the near-unsolvable main split.
+task: zerobench_subquestions_local
+test_split: zerobench_subquestions
+include: _zerobench_local_template.yaml

@@ -1,0 +1,3 @@
+test_split: unseen
+task: "refspatial_unseen_local"
+include: _refspatial_local_template.yaml

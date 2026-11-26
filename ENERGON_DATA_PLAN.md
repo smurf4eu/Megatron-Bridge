@@ -16,7 +16,7 @@
 - Conversion scripts that only need `pyarrow`/`Pillow`/`tarfile` can run with `uv run --no-sync python ...`
   inside the shell.
 - **Never modify `3rdparty/Megatron-LM/`.** Add NVIDIA Apache headers to new `.py` files. Sign off commits (`git commit -s`).
-- Remote: push to `fork` (= `GuilhermeViveiros/Megatron-Bridge`), **not** `origin` (= NVIDIA upstream).
+- Remote: push to `fork` (= `smurf4eu/Megatron-Bridge`, transferred from `GuilhermeViveiros/Megatron-Bridge` on 2026-11-26), **not** `origin` (= NVIDIA upstream).
 
 ---
 

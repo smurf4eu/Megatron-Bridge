@@ -213,3 +213,6 @@ evals/data/media
 /JOBS.txt
 # Old name kept as a local link for running sessions
 evals/site/DATA_LAYOUT.md
+
+# Local index of the private claude.ai EuroVL pages (links to internal artifacts; not for the public repo)
+docs/models/euro_vl/artifact-index.md

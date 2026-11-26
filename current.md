@@ -266,6 +266,67 @@ asserts `t_index=0` + timestamp-base-advance. **Uncommitted in the working tree*
   hurts OCR-heavy docs, so measure the resolution each dataset would drop to before enabling it.
   At 16K overflow already falls 1,169 -> 197 (almost all still these doc sets).
 
+- **#33 Throughput investigation (2026-10-04)** — the 64-node run measures **11.9 s/iter median** but
+  swings 6.7-20.6 s (mean 12.6, stdev 3.6, max/min 3.1x). The spread costs ~46% of wall-clock
+  (30 h of a 65 h epoch). Found by a 5-way codebase audit; most items are UNMEASURED estimates.
+  - **A. Straggler detector** (`straggler.log_straggler=true`, `straggler_minmax_count=8`). Already
+    wired at `vlm_step.py:436`; `cfg.straggler` is never set so it is a no-op today. Logs
+    `MnDRtt/MxDRtt` (get_batch min/max + owning rank) next to `MnRtt/MxRtt`. Discriminates the three
+    competing causes: CPU decode stall / GPU vision-FLOP imbalance / Lustre contention. **Prerequisite
+    for everything else** — each candidate fix only addresses one cause. FREE.
+  - **B. Supervised-token fraction.** ~18% of LLM FLOPs is the vocab projection
+    (2*8192*2048*151936 = 5.1 TFLOP/fwd vs ~23.1 for the body) on positions that are then masked out.
+    Restricting the output layer + CE to `loss_mask>0` positions is the biggest compute idea found,
+    but the case rests on one unmeasured number. Measure `loss_mask.sum()/seq_length` over real packs.
+  - **C1. `CUDA_DEVICE_MAX_CONNECTIONS` 1 -> 8** (`apptainer.sh:31`). The repo's own perf plugin
+    (`run_plugins.py:642-658`) sets 1 only when `tp_size>1 or cp_size>1`; this run is TP=CP=1, so its
+    own rule gives 8. Pinning 1 serializes kernel launches and blocks DP comm/compute overlap.
+  - **C2. `ddp.overlap_grad_reduce/param_gather` False -> True** (`euro_vl.py:590-591`, disabled by
+    `_sft_common_vlm` "no overlap for VLMs", not measured). An 8.6 GB fp32 reduce-scatter and ~4.3 GB
+    param all-gather are fully exposed at DP=256. Needs a smoke test: a text-only pack leaves MoonViT
+    with no grads that iteration. Pair with `check_for_nan_in_grad=False` (~20 host syncs/step) and
+    `pad_buckets_for_high_nccl_busbw=True`.
+  - **D. Profile one iteration** (CUDA events around `vision_tower`, `modeling_euro_vl.py:254/273`).
+    MoonViT is estimated at **35-55% of step time** and is TRAINED, not frozen
+    (`freeze_vision_model=False`, `euro_vl.py:556-558`). Also quantifies: ~108 host-device syncs per
+    vision forward (`modeling_moonvit.py:73-81`, asserts + two `.item()` per layer x 27 layers),
+    `get_rope_index`'s per-document D2H syncs (`euro_vl/rope.py:238-260`), and the fp32-complex RoPE
+    (`modeling_moonvit.py:170-188`).
+  - **Dead ends, do not re-investigate:** activation recompute already OFF; TE fused cross-entropy
+    already ON; all fusions ON; `apply_rope_fusion=False` is mandatory (M-RoPE passes per-token
+    absolute freqs; triple-enforced); CUDA graphs structurally blocked (`packed_seq_params` is not a
+    Tensor + MoonViT has data-dependent shapes); FP8 zero-gain has a structural cause (MoonViT is a
+    plain HF module outside TE, ~45-54% of FLOPs); **packing is already ~98% full** (simulated 1.8%
+    padding waste) so the packer is not a lever.
+  - **Modeling decisions, not perf knobs:** freezing MoonViT (est. 25-35% on vision-heavy packs, but
+    Qwen3-VL trains its tower at this stage); `seq_length` 16K (measured 1.18-1.22x faster per token,
+    but OOM'd at iteration 670 and needs `budget_fraction=0.425` to pin the video budget).
+  - **B RESULT (measured 2026-10-04, 2,240 samples / 60 datasets):** supervised share of TEXT tokens
+    is **54.2%** (image 54.3 / multiimage 52.3 / video 52.0). With vision at 56.7% of all tokens and
+    never supervised, a full 8192 pack is **~23.5% supervised**. So restricting the vocab projection
+    to `loss_mask>0` would save `(1-0.235) x 18% = ~13.8% of LLM forward FLOPs`. Real but hard:
+    touches the MCore output layer + TE fused CE + the per-token loss denominator, which interacts
+    with `sqrt_loss_weighting`. Script: `sanity_check/perf/supervised_fraction.py`.
+  - **A WIRED (2026-10-04):** `straggler.log_straggler=true straggler_minmax_count=8` added to
+    `scripts/slurm_qwen3_sft_full_64n.sh`; the next chain link picks it up. Read `MxDRtt` (max
+    get_batch + rank) vs `MxRtt` (max iteration + rank): big bursty MxDRtt = decode stall;
+    MxDRtt~0 with wide MxRtt = vision-FLOP imbalance; both flat = I/O contention.
+  - **VIDEO DECODE BUG (measured on 12 real clips, not an estimate).**
+    `video_processing_moonvit.py:228` in `_decode_at_times` calls `frame.to_image().convert("RGB")`
+    on **every frame scanned**, only to maintain the `last` fallback — while the decoder scans
+    **61.2 frames per frame kept**. The adjacent `_decode_sequential` (`:245`) already does it
+    correctly by holding the `av.VideoFrame`. Fix is ~6 lines, **bit-identical output**.
+    Measured decode 7.5 s -> 1.19 s mean (4.8x), 18.8 s -> ~3.3 s tail.
+    Follow-ups: sequential pass instead of per-target seeks (another 1.6x; the seek strategy was
+    chosen when only 4 frames were sampled, never revisited after max_frames rose to 64);
+    swscale resize during decode (another 1.7x, removes a 1.6 GB float32 transient per clip, but
+    pixels change so it needs a loss-curve A/B); pin FFmpeg `thread_count` (32 decoder procs/node
+    each spawn ~nb_cpus threads today); raise `prefetch_factor` from energon's default 2.
+    Note GPU/NVDEC is NOT available: container PyAV 17 has no CUDA decoder.
+  - Corrected 2026-10-04: `architecture-trace.md` previously claimed the TFLOP/s counter is LLM-only.
+    **Wrong** — MoonViT is counted. The counter is biased *optimistic* instead (patches divided by
+    packs not images; padded 8192 used for LLM attention; pad billed as real work).
+
 ---
 
 ## Notes / constraints

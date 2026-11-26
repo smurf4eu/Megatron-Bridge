@@ -22,7 +22,7 @@ pipeline and evaluation harness live here, on top of the upstream library.
 | Model | Language backbone | Vision encoder | Hugging Face |
 | --- | --- | --- | --- |
 | EuroVL-EuroLLM-9B | EuroLLM-9B-Instruct | MoonViT-SO-400M | [utter-project/EuroVL-EuroLLM-9B](https://huggingface.co/utter-project/EuroVL-EuroLLM-9B) |
-| EuroVL-EuroLLM-2B | EuroLLM-1.7B-Instruct | MoonViT-SO-400M | not uploaded yet |
+| EuroVL-EuroLLM-2B | EuroLLM-1.7B-Instruct | MoonViT-SO-400M | [utter-project/EuroVL-EuroLLM-2B](https://huggingface.co/utter-project/EuroVL-EuroLLM-2B) |
 | EuroVL-Qwen3-8B | Qwen3-8B | MoonViT-SO-400M | [utter-project/EuroVL-Qwen3-8B](https://huggingface.co/utter-project/EuroVL-Qwen3-8B) |
 | EuroVL-Qwen3-2B | Qwen3-1.7B | MoonViT-SO-400M | [utter-project/EuroVL-Qwen3-2B](https://huggingface.co/utter-project/EuroVL-Qwen3-2B) |
 

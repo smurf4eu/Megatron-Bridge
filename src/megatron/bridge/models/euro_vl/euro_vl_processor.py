@@ -163,6 +163,7 @@ class EuroVLProcessor(ProcessorMixin):
         budget_fraction: float = 0.85,
         video_merge_kernel_size: Optional[int] = None,
         video_budget_merge_kernel_size: Optional[int] = None,
+        **hub_kwargs,
     ) -> "EuroVLProcessor":
         """Build the processor from a single EuroVL checkpoint directory.
 
@@ -195,6 +196,10 @@ class EuroVLProcessor(ProcessorMixin):
                 differ from the token window. ``None`` reads a pooled checkpoint's config.json
                 (``video_budget_merge_kernel_size``), else uses ``video_merge_kernel_size``. 2 on a
                 pooled model spends the stock path's pixels per clip in ~2.25x fewer tokens.
+            **hub_kwargs: Loader options ``AutoProcessor.from_pretrained`` passes on
+                (``trust_remote_code``, ``revision``, ``cache_dir``, ``token``, ...). They are used
+                only to fetch a Hugging Face Hub repo when ``pretrained_model_name_or_path`` is a repo
+                id rather than a local directory.
         """
         from transformers import AutoTokenizer
 
@@ -202,6 +207,17 @@ class EuroVLProcessor(ProcessorMixin):
         from megatron.bridge.models.euro_vl.moonvit.video_processing_moonvit import MoonViTVideoProcessor
 
         path = pretrained_model_name_or_path
+        if not os.path.isdir(path):
+            # A Hub repo id: fetch the processor's files (configs, tokenizer, chat template), not weights.
+            from huggingface_hub import snapshot_download
+
+            path = snapshot_download(
+                path,
+                revision=hub_kwargs.get("revision"),
+                cache_dir=hub_kwargs.get("cache_dir"),
+                token=hub_kwargs.get("token"),
+                allow_patterns=["*.json", "*.jinja", "*.txt", "*.model"],
+            )
         # MoonViTImageProcessor resizes with torchvision (not the reference's PIL) — the former
         # VectorizedMoonViTImageProcessor subclass, folded back into the base class once video
         # landed its own batched path. See that class's module docstring.
@@ -260,7 +276,9 @@ class EuroVLProcessor(ProcessorMixin):
             video_processor.total_pixels,
             video_processor.merge_kernel_size,
         )
-        tokenizer = AutoTokenizer.from_pretrained(path)
+        # The tokenizer loader also reads config.json, whose auto_map needs trust_remote_code passed on.
+        tok_kwargs = {"trust_remote_code": True} if hub_kwargs.get("trust_remote_code") else {}
+        tokenizer = AutoTokenizer.from_pretrained(path, **tok_kwargs)
         if chat_template is None:
             chat_template = getattr(tokenizer, "chat_template", None)
         return cls(

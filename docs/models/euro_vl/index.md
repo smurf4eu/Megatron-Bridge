@@ -9,6 +9,19 @@ Unlike most families documented here, EuroVL is not an upstream Hugging Face rel
 Bridge imports — it is assembled here from a vision tower and a text backbone, so this page
 describes both the architecture and the training pipeline that produces it.
 
+**What EuroVL adds to the codebase** (details in the sections below):
+
+* **Message-tree packing**: a clip with several independent annotations (QA pairs, captions per
+  language) is encoded once and each annotation attends only to the clip and itself; attention is
+  opt-in via `model.message_tree_attention` ([message-tree-packing.md](message-tree-packing.md)).
+* **CornerAttentionPool (CAP)**: opt-in video token pooling, with equal-pixel (CAP-eq) and
+  frame-difference (CAP-T) variants ([Vision encoder](#vision-encoder--moonvit-so-400m)).
+* **Interleaved M-RoPE** for both EuroLLM and Qwen3 backbones ([Multimodal RoPE](#multimodal-rope)).
+* **9B and 8B at TP=2** with sequence parallelism, and data-parallel overlap for them
+  ([Recipes](#recipes)).
+* **Training-data handling**: 1/sqrt(N) loss weighting, train-only JPEG augmentation, a 336-patch
+  image minimum, and energon resume without replay ([Data pipeline](#data-pipeline)).
+
 ## Backbone variants
 
 The vision tower and connector are identical across variants; only the language model changes.
@@ -16,9 +29,9 @@ The vision tower and connector are identical across variants; only the language 
 | Variant | Language backbone | Recipe prefix | Notes |
 |---|---|---|---|
 | **EuroVL-2B** (primary) | EuroLLM-1.7B-Instruct-2512 | `euro_vl_2b_*` | Multilingual European backbone; untied embeddings |
-| **EuroVL-9B** | EuroLLM-9B-Instruct-2512v2 | `euro_vl_9b_*` | Same tokenizer and vocab as the 2B; trains at TP=2. Set up 2026-10-28, not trained yet |
+| **EuroVL-9B** | EuroLLM-9B-Instruct-2512v2 | `euro_vl_9b_*` | Same tokenizer and vocab as the 2B; trains at TP=2. Full SFT in WOMBAT (28,546 steps) |
 | **Qwen3EuroVL-2B** | Qwen3-1.7B | `qwen3_euro_vl_*` | Oracle arm — validates the stack against a proven M-RoPE implementation |
-| **Qwen3EuroVL-8B** | Qwen3-8B | `qwen3_euro_vl_8b_*` | 8B twin of the EuroVL-9B; untied embeddings, trains at TP=2. Set up 2026-10-28, not trained yet |
+| **Qwen3EuroVL-8B** | Qwen3-8B | `qwen3_euro_vl_8b_*` | 8B twin of the EuroVL-9B; untied embeddings, trains at TP=2. Full SFT in WOMBAT (28,546 steps) |
 | **GemmaEuroVL** | Tower-Plus-2B (Gemma2-2B) | `gemma_euro_vl_*` | Backbone-comparison arm |
 
 ## Architecture
@@ -113,7 +126,7 @@ rows inside its declared 151,936.
    trains. Recipes: `*_pa_sft_config`. Every size runs 3720 steps at global batch 1024 (10% warmup,
    cosine over the run), the schedule both 2B PA checkpoints were trained with.
 2. **Full SFT** — all parameters train over the full instruction mixture. Recipes:
-   `euro_vl_2b_sft_config`, `qwen3_euro_vl_2b_sft_config`.
+   `euro_vl_{2b,9b}_sft_config`, `qwen3_euro_vl_{2b,8b}_sft_config`.
 
 The LR schedule is expressed **relatively** (`lr_decay_iters=None`, `lr_warmup_fraction=0.1`)
 so it follows whatever `train_iters` a launch sets. Baking absolute counts from a recipe
@@ -148,10 +161,19 @@ The EuroLLM 2B and 9B recipes share one implementation, and so do the Qwen3 2B a
 PA checkpoint full SFT starts from; the 2B entries keep their existing run names). The 9B and 8B run at TP=2 with sequence parallelism: a ~9B EuroVL at
 8K does not fit at TP=1 on any node count (bf16 params + fp32 grads alone are ~58 GB per GPU).
 They also need **at least 4 nodes**: the Adam state is split across model copies, so 1 node (2 copies at
-TP=2) runs out of memory while 4 nodes peak at ~88-93 GB of 95. EuroVL-9B therefore also recomputes
-attention + MLP (`recompute_modules` in `_EUROLLM_SIZES`: -12 GB, ~10% slower); Qwen3-8B and the 2B
-do not. Results of the 2026-10-28 TP stress test are in
+TP=2) runs out of memory while 4 nodes peak at ~88-93 GB of 95. Through WOMBAT EuroVL-9B recomputed
+attention + MLP (-12 GB, ~10% slower); since 2026-11-19 no size recomputes, which leaves the 9B
+about 6 GiB of headroom. Results of the 2026-10-28 TP stress test are in
 [architecture-trace.md](architecture-trace.md#tensor-parallelism-for-the-9b--8b-stress-tested-2026-10-28).
+
+The 9B and 8B full-SFT recipes also overlap the data-parallel gradient and weight syncs with
+compute, in 256M-parameter buckets (per-size `dp_overlap`): 3.30 to 2.88 s/step for the 9B on 16
+nodes. The 2B recipes keep it off (no gain at TP=1). Overlap needs every rank to run the vision
+modules in the same order, so text-only micro-batches pass a blank patch through the vision tower
+(`vision_participation_term`); with the optional video pool overlap stays off. A checkpoint saved
+without overlap resumes with `ddp.overlap_grad_reduce=false ddp.overlap_param_gather=false
+ddp.bucket_size=null`. See
+[architecture-trace.md](architecture-trace.md#where-the-9bs-step-time-goes-profiled-2026-11-19).
 
 64-node launchers, one per backbone: `scripts/slurm_qwen3_sft_full_64n.sh` and
 `scripts/slurm_eurollm_sft_full_64n.sh`. Each chains 11-hour links under the 12-hour QoS, binds

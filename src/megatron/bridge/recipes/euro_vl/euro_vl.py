@@ -165,6 +165,9 @@ _EUROLLM_SIZES = {
         mcore=EUROVL_MCORE,
         tp=1,
         recompute_modules=None,
+        # No DP overlap: at TP=1 the 2B's whole data-parallel sync is ~0.16 s of a ~3.6 s step, and
+        # overlapping it was no faster (Qwen3 2B, job 3034869; see _enable_sft_dp_overlap).
+        dp_overlap=False,
         run_prefix="eurollm",
         # `_v128512` holds the vocab-padded copy of the PA run (sanity_check/pad_vocab_checkpoint.py):
         # the model is now built with a padded vocabulary, so the original 128005-row checkpoint no
@@ -176,14 +179,50 @@ _EUROLLM_SIZES = {
         hf=EUROVL_9B_HF,
         mcore=EUROVL_9B_MCORE,
         tp=2,
-        # Selective recompute of attention + MLP in every decoder layer. Measured 2026-10-28 at 4 nodes,
-        # TP=2, 8K packs: peak 90.7 -> 78.4 GB of 95 for ~10% more step time. Without it the 9B peaks
-        # ~87 GB even at 64 nodes, too little headroom for a multi-day run. Vision tower unaffected.
-        recompute_modules=["core_attn", "mlp"],
+        # No activation recompute (was ["core_attn", "mlp"] through WOMBAT). Measured 2026-11-19 on 16 nodes,
+        # TP=2, GBS 64 (2 micro-batches per step, as at 256 nodes), same data (job 2994047): 3.30 vs 3.62 s/step
+        # (-9%), peak allocated 86.1 vs 73.7 GB after step 5, nvidia-smi max 88.8 GiB of 95.6. Later steps go
+        # higher: 91.0 GB allocated after steps 21-25, nvidia-smi 89.8 GiB (job 3034868), so ~6 GiB is left.
+        # More nodes shard the optimizer further (64 nodes ~1.4 GB lower, 256 nodes ~1.7 GB). If a run OOMs,
+        # restore ["mlp"] (saves ~11 GB of the 12).
+        recompute_modules=None,
+        dp_overlap=True,  # see _enable_sft_dp_overlap
         run_prefix="eurollm_9b",
         pa_checkpoint=f"{EUROVL_RUNS}/eurollm_9b_pa/iter_0003720/",  # final iter of euro_vl_9b_pa_sft_config
     ),
 }
+
+# Gradient bucket size of the full-SFT recipes, in PARAMETERS (not bytes). See _enable_sft_dp_overlap.
+_SFT_DDP_BUCKET_SIZE = 256 * 1024 * 1024
+
+
+def _enable_sft_dp_overlap(cfg: ConfigContainer) -> None:
+    """Overlap the data-parallel gradient and weight syncs with compute, in 256M-parameter buckets.
+
+    The gradient reduce-scatter of each bucket starts during the last micro-batch's backward as soon
+    as the bucket's gradients are complete; the weight all-gather of each bucket runs during the next
+    step's first forward. Measured 2026-11-20 on EuroVL-9B (EuroLLM-9B), 16 nodes, TP=2, GBS 64, no
+    recompute, same data, steps 10-30 (jobs 2994047, 3015094, 3034164): 3.30 s/step without overlap,
+    3.22 with MCore's default buckets (max(40M, 1M x DP) parameters = 40M at DP=32: 97 buckets), 3.00
+    with 128M, 2.88 with 256M (17 buckets). Peak memory and losses unchanged. Saving, resuming and
+    validation work with it (job 3034868, 2026-11-21). A fixed size also keeps the bucket layout
+    independent of the node count, which MCore's DP-scaled default does not.
+
+    Only the sizes with ``dp_overlap=True`` (the TP=2 backbones: EuroLLM-9B, Qwen3-8B) use it. On the
+    Qwen3 2B (TP=1, 16 nodes, GBS 256 = 4 micro-batches per GPU, job 3034869, 2026-11-21) it was no
+    faster: 3.72 s/step without overlap, 3.89 with MCore's default buckets, 3.76 with 256M. The Qwen3-8B
+    is unmeasured.
+
+    Needs EuroVLModel's fixed module order (``vision_participation_term``): with overlap, ranks that
+    run different modules, or the same modules in a different order, deadlock (job 2993513).
+
+    A checkpoint saved without overlap, or with another bucket size, cannot be resumed with these
+    settings (the ``dp_reshardable`` optimizer state is stored per bucket). Resume such runs with
+    ``ddp.overlap_grad_reduce=false ddp.overlap_param_gather=false ddp.bucket_size=null``.
+    """
+    cfg.ddp.overlap_grad_reduce = True
+    cfg.ddp.overlap_param_gather = True
+    cfg.ddp.bucket_size = _SFT_DDP_BUCKET_SIZE
 
 
 def _make_euro_vl_2b_provider(**arch_overrides) -> EuroVLModelProvider:
@@ -571,6 +610,10 @@ def _euro_vl_sft_config(seq_length: int, size: str) -> ConfigContainer:
     cfg.logger.wandb_exp_name = run.replace("_", "-")
     cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{run}/wandb"
 
+    # Full SFT of the 9B only; the 2B and the PA configs keep the syncs unoverlapped.
+    if spec["dp_overlap"]:
+        _enable_sft_dp_overlap(cfg)
+
     return cfg
 
 
@@ -700,6 +743,7 @@ _QWEN3_SIZES = {
         hf=QWEN3_EUROVL_HF,
         mcore=QWEN3_EUROVL_MCORE,
         tp=1,
+        dp_overlap=False,  # no faster at TP=1 (job 3034869); see _enable_sft_dp_overlap
         # `qwen3_pa_pyav_vect` is the newest Qwen3 PA run and matches the EuroLLM PA's 3720 iterations.
         pa_save="qwen3_pa_pyav_vect",
         pa_wandb=("qwen3-pa", "qwen3_pa"),
@@ -712,6 +756,7 @@ _QWEN3_SIZES = {
         hf=QWEN3_8B_EUROVL_HF,
         mcore=QWEN3_8B_EUROVL_MCORE,
         tp=2,
+        dp_overlap=True,  # see _enable_sft_dp_overlap
         pa_save="qwen3_8b_pa",
         pa_wandb=("qwen3-8b-pa", "qwen3_8b_pa"),
         pa_checkpoint=f"{EUROVL_RUNS}/qwen3_8b_pa/iter_0003720/",  # final iter of qwen3_euro_vl_8b_pa_sft_config
@@ -1107,6 +1152,12 @@ def _qwen3_euro_vl_sft_config(seq_length: int, size: str) -> ConfigContainer:
     cfg.checkpoint.load = cfg.checkpoint.save  # resume from same dir (empty 1st run -> uses PA)
     cfg.logger.wandb_exp_name = spec["sft_wandb"]
     cfg.logger.wandb_save_dir = f"{EUROVL_RUNS}/{spec['sft_save']}/wandb"
+
+    # Overlap for the 8B only (spec["dp_overlap"]). A micro-batch without video skips the video pool,
+    # so ranks would run different modules and the overlapped syncs deadlock: runs with a pool keep the
+    # syncs unoverlapped.
+    if spec["dp_overlap"] and video_pool is None:
+        _enable_sft_dp_overlap(cfg)
 
     return cfg
 

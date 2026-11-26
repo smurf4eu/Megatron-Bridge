@@ -206,7 +206,12 @@ grads split only by TP; the optimizer state also splits across copies, so memory
 count. At 4 nodes (8 copies), 8K packs, no recompute, peak allocated after 2 steps: EuroLLM-9B
 93.5 GB of 95 (video+multi-image blend 90.7), Qwen3-8B 87.7. At 64 nodes the optimizer share drops
 another ~6.6 GB (9B ~87 GB). Selective recompute of attention + MLP took the 9B to 78.4 GB for ~10%
-step time, so `euro_vl_9b_*` recompute (`_EUROLLM_SIZES`); the 8B and the 2B do not.
+step time, so WOMBAT's `euro_vl_9b_*` runs recomputed. Since 2026-11-19 no size recomputes: at 16 nodes
+the 9B without recompute runs 9% faster (see below) and logs 86.1 GB allocated after step 5, but later
+steps go higher: 91.0 GB after steps 21-25 of a resumed run, and up to 89.8 of 95.6 GiB on the busiest
+card in `nvidia-smi` (job 3034868; every no-recompute probe reached 88.8-89.8 GiB). About 6 GiB is left,
+~1.4 GB more at 64 nodes. If a run does run out of memory, `model.recompute_modules=[mlp]` gets back
+~11 GB of the 12.
 
 **Throughput** at 4 nodes, TP=2, GBS 64 (8 micro-batches per copy, as at 64 nodes with GBS 1024):
 EuroLLM-9B ~10.5 s/step, ~270 MODEL_TFLOP/s/GPU (no recompute; ~10% slower with it); Qwen3-8B
@@ -219,6 +224,86 @@ steps differ by about as much (step 8: 3.233 / 3.238; step-3 grad norm 151 / 167
 TP=2 runs, 179 at TP=4), so TP=4 sits within run-to-run noise. Recompute does not change the math:
 steps 1-2 are bit-identical with and without it. TP=4 is faster per step (~8.1 s) but uses twice the
 GPUs per copy; per GPU-hour TP=2 is ~1.6x cheaper.
+
+### Where the 9B's step time goes (profiled 2026-11-19)
+
+WOMBAT's 9B ran at 3.93 s/step on 256 nodes, and the site monitoring showed low GPU power.
+`scripts/slurm_eurovl_perf_probe.sh` reproduces the step shape on 16 nodes (TP=2+SP, GBS 64, so two
+micro-batches per data-parallel copy as at 256 nodes; WOMBAT 9B mixture; from the 9B PA checkpoint) with
+per-phase timers, a PyTorch profiler trace and per-second `nvidia-smi` samples. Same data, both runs:
+
+| | Production settings (recompute attn + MLP) | No recompute |
+|---|---|---|
+| Step time, steps 10-30 | 3.62 s | 3.30 s (-9%) |
+| Peak allocated / on the card | 73.7 GB / 77.2 GiB | 86.1 GB / 88.8 GiB |
+| Forward + backward compute | 2.83 s | 2.48 s |
+| Gradient reduce-scatter (not overlapped) | 0.47 s | 0.47 s |
+| Parameter all-gather + optimizer | 0.24 s | 0.24 s |
+
+The trace of one no-recompute step (3.4 s, ranks 0 and 32): language model ~1.04 s (~470 TFLOP/s/GPU
+while running), MoonViT ~0.86 s (45% of all compute, ~160 TFLOP/s/GPU, and run on BOTH GPUs of each TP
+pair on the same images), tensor-parallel collectives on the compute stream ~0.25 s, waiting for the
+slowest rank before the gradient sync ~0.21-0.24 s (vision work varies ~8x between packs: 4k-32k
+patches), CPU-side gaps with no kernel ~0.28 s, data loading ~0. During steady steps GPUs drew 360 W on
+average (53% of 680 W); `nvidia-smi` utilization read ~96% throughout, because it counts a GPU spinning
+in an NCCL kernel as busy (~185 W). Power is the honest signal.
+
+**DP overlap deadlocked; fixed and verified on 16 nodes.** With `ddp.overlap_grad_reduce` and
+`ddp.overlap_param_gather` the same 16-node run hung after step 5 (job 2993513): every rank blocked at
+the first device sync of the MoonViT forward while its GPUs spun in NCCL. MCore issues each bucket's
+parameter all-gather when a module first runs in the forward, and each bucket's gradient reduce-scatter
+once every parameter in it has a gradient. `EuroVLModel.forward` looked up the token embedding before
+running MoonViT, and a micro-batch with no images or video skipped MoonViT entirely, so ranks issued
+their collectives in different orders. The forward now encodes all vision inputs before the embedding
+lookup, and a text-only training micro-batch runs the vision tower and projector on one blank merged
+token and adds `0 * sum` of it to the embeddings (`vision_participation_term`): every rank touches the
+same modules in the same order, and every vision parameter gets an exact zero gradient. Pinned by
+`tests/unit_tests/models/euro_vl/test_vision_participation.py`, and three 16-node runs with overlap on
+(60 steps each, jobs 3015094 and 3034164, 2026-11-20) finished without a hang. The optional video pool is
+not covered (a micro-batch without video skips it), so DP overlap stays unsupported with a video pool.
+Since 2026-11-21 the full-SFT recipes of the TP=2 backbones (`euro_vl_9b_sft_config`,
+`qwen3_euro_vl_8b_sft_config`) turn overlap on with `ddp.bucket_size=268435456` (`_enable_sft_dp_overlap`,
+per-size `dp_overlap` flag); the 2B recipes (no faster with it, below), the PA recipes and a Qwen3 run
+with `EUROVL_VIDEO_POOL` keep it off. Speed was measured on the EuroLLM-9B and the Qwen3 2B (below).
+Saving and validation work with overlap on: the 9B check (job 3034868, 2026-11-21, `MODE=resume`)
+validated at steps 10 and 20, saved asynchronously at step 20, resumed from that checkpoint with its
+optimizer and dataloader state, and validated and saved again at step 30. A checkpoint saved
+without overlap, or with another bucket size, cannot be resumed with it (`dp_reshardable` optimizer state
+is stored per bucket): resume such runs with `ddp.overlap_grad_reduce=false ddp.overlap_param_gather=false
+ddp.bucket_size=null`.
+
+**With overlap, set the bucket size.** The EuroVL recipes have no `comm_overlap` config, so MCore picks
+the gradient bucket size itself: max(40M, 1M x DP) parameters, 40M at DP=32, which cut each GPU's 5.03B
+parameters into 97 buckets. Same 16-node probe, no recompute, same data:
+
+| | Step time, steps 10-30 | Buckets | Grad reduce-scatter, total / not overlapped | Param all-gather not overlapped |
+|---|---|---|---|---|
+| No overlap | 3.30 s | one, after backward | 0.47 s / 0.47 s (timer) | 0.24 s incl. optimizer (timer) |
+| Overlap, MCore default (40M) | 3.22 s (-2%) | 97 | 1.20 / 0.63 s | 0.30 s |
+| Overlap, `ddp.bucket_size=134217728` (128 x 2^20) | 3.00 s (-9%) | 33 | 1.03 / 0.48 s | 0.26 s |
+| Overlap, `ddp.bucket_size=268435456` (256 x 2^20) | 2.88 s (-13%) | 17 | 0.89 / 0.35 s | 0.22 s |
+
+Step times leave out the profiled interval; the collective columns for the overlap runs come from the
+trace of step 22 on rank 0. Bucket size changes neither memory (86.1 GB allocated in every run) nor the
+math beyond summation order (losses agree to ~0.002 over 60 steps). Against WOMBAT's settings (recompute,
+no overlap, 3.62 s) the two changes together are 20% faster. The gradients are reduced in fp32
+(`grad_reduce_in_fp32=True`): ~19.5 GB sent per GPU per step. On its own (no overlap) that reduce-scatter
+runs at ~40 GB/s per GPU (0.47 s); alongside the backward pass it gets ~22 GB/s, so its last 0.35 s sticks
+out after the backward ends. The network link is not the limit (NCCL spreads a DP group over several of a
+node's four 200 Gb/s links); sending bf16 would halve the bytes. At 256 nodes (DP=512) the MCore default
+is already 512M parameters per bucket, so the 97-bucket split is a small-run effect; which size is best
+at DP=512 has not been measured.
+
+**Overlap does not speed up the 2B.** Same probe with `MODE=overlap_ab` on `qwen3_euro_vl_2b_sft_config`
+(job 3034869, 2026-11-21): TP=1, 16 nodes, GBS 256, so DP=64 and 4 micro-batches per GPU as in a
+64-node run with GBS 1024; WOMBAT mixture; three 30-step runs on the same data (losses agree to ~0.001).
+Steps 11-20 and 26-30: no overlap 3.72 s, MCore default buckets (64M at DP=64) 3.89 s (+4.5%),
+256M buckets 3.76 s (+1%, noise). The 2B has 2.15B parameters per GPU, and at TP=1 one DP group spans
+all four GPUs of a node, so without overlap the whole sync takes ~0.16 s of a 3.6 s step (one
+reduce-scatter 0.10 s, one all-gather 0.05 s; trace of step 23, ranks 0 and 32). With overlap the
+bucketed syncs run beside the backward pass, take 0.5-0.8 s in total and leave the step slightly longer.
+So the 2B recipes keep overlap off (`dp_overlap=False`, 2026-11-21). The Qwen3-8B
+(TP=2, like the 9B) is unmeasured, as is the 9B with 8 micro-batches per GPU (64 nodes).
 
 **Checkpoints.** A TP=2 training checkpoint (131 GB at 4 nodes: weights + Adam state in 16 shards)
 exports to HF, and the export's logits match the Megatron TP=2 forward as closely as the

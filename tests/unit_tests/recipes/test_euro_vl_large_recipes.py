@@ -51,9 +51,9 @@ def test_9b_pa_config():
     cfg = _pa("9b")
     assert cfg.model.tensor_model_parallel_size == 2 and cfg.model.sequence_parallel is True
     assert cfg.model.hidden_size == 4096
-    # Only the EuroLLM-9B recomputes (attention + MLP), for memory headroom at TP=2.
-    assert cfg.model.recompute_granularity == "selective"
-    assert cfg.model.recompute_modules == ["core_attn", "mlp"]
+    # No activation recompute since 2026-11-19: it fits (86 GB peak at 16 nodes) and is 9% faster.
+    assert cfg.model.recompute_granularity is None
+    assert not cfg.model.recompute_modules
     assert cfg.model.freeze_language_model and cfg.model.freeze_vision_model
     assert not cfg.model.freeze_vision_projection
     assert cfg.checkpoint.pretrained_checkpoint == recipes.EUROVL_9B_MCORE
@@ -259,3 +259,58 @@ def test_every_pa_run_shares_the_2b_hyperparameters():
     )
     for cfg in (_pa("2b"), _pa("9b"), _qwen3_pa("2b"), _qwen3_pa("8b")):
         assert _pa_hyperparameters(cfg) == expected
+
+
+# --- DP overlap (2026-11-20/21): full SFT of the TP=2 backbones overlaps the data-parallel syncs in
+# 256M-parameter buckets; the 2B recipes do not (no faster at TP=1, job 3034869) ---
+
+_OVERLAP_SFT_RECIPES = [
+    ("euro_vl_9b_sft_config", "_EUROLLM_SIZES", "9b"),
+    ("qwen3_euro_vl_8b_sft_config", "_QWEN3_SIZES", "8b"),
+]
+_NO_OVERLAP_SFT_RECIPES = [
+    ("euro_vl_2b_sft_config", "_EUROLLM_SIZES", "2b"),
+    ("qwen3_euro_vl_2b_sft_config", "_QWEN3_SIZES", "2b"),
+]
+
+
+def _sft(fn, table, size):
+    spec = getattr(recipes, table)[size]
+    if not (os.path.isdir(spec["hf"]) and os.path.exists(spec["pa_checkpoint"])):
+        pytest.skip(f"{fn}: HF dir or PA checkpoint missing (cluster only)")
+    return getattr(recipes, fn)()
+
+
+@pytest.mark.parametrize("fn, table, size", _OVERLAP_SFT_RECIPES)
+def test_sft_overlaps_dp_syncs_in_256m_parameter_buckets(fn, table, size):
+    cfg = _sft(fn, table, size)
+    assert cfg.ddp.overlap_grad_reduce and cfg.ddp.overlap_param_gather
+    assert cfg.ddp.use_distributed_optimizer
+    # Parameters, not bytes: 17 buckets for the 9B's 5.03B parameters per GPU at TP=2.
+    assert cfg.ddp.bucket_size == 268_435_456
+
+
+@pytest.mark.parametrize("fn, table, size", _NO_OVERLAP_SFT_RECIPES)
+def test_2b_sft_keeps_dp_syncs_unoverlapped(fn, table, size):
+    cfg = _sft(fn, table, size)
+    assert not cfg.ddp.overlap_grad_reduce and not cfg.ddp.overlap_param_gather
+    # MCore's default bucketing, as in the Quokka/WOMBAT checkpoints, so those resume without overrides.
+    assert cfg.ddp.bucket_size is None
+
+
+def test_pa_keeps_dp_syncs_unoverlapped():
+    for cfg in (_pa("2b"), _pa("9b"), _qwen3_pa("2b"), _qwen3_pa("8b")):
+        assert not cfg.ddp.overlap_grad_reduce and not cfg.ddp.overlap_param_gather
+        assert cfg.ddp.bucket_size is None
+
+
+def test_qwen3_sft_with_video_pool_keeps_dp_syncs_unoverlapped(monkeypatch):
+    # A micro-batch without video skips the pool, so overlapped syncs would deadlock.
+    from megatron.bridge.models.euro_vl.video_pool import VIDEO_POOL_CORNER_ATTENTION
+
+    monkeypatch.setenv("EUROVL_VIDEO_POOL", VIDEO_POOL_CORNER_ATTENTION)
+    # The 8B: the 2B never overlaps, so it would not exercise the video-pool guard.
+    cfg = _sft("qwen3_euro_vl_8b_sft_config", "_QWEN3_SIZES", "8b")
+    assert cfg.model.video_pool == VIDEO_POOL_CORNER_ATTENTION
+    assert not cfg.ddp.overlap_grad_reduce and not cfg.ddp.overlap_param_gather
+    assert cfg.ddp.bucket_size is None

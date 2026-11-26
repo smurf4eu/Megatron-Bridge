@@ -59,6 +59,48 @@ class EuroVLProjector(nn.Module):
         return self.fc2(self.act(self.fc1(x)))
 
 
+def vision_participation_term(
+    vision_tower: nn.Module,
+    projector: nn.Module,
+    *,
+    patch_size: int,
+    merge_kernel_size: int | tuple[int, int] | list[int],
+    dtype: torch.dtype,
+    device: torch.device,
+) -> Tensor:
+    """Run the vision tower and projector on a tiny blank image and return ``0 * sum(output)``.
+
+    A training micro-batch with no images and no video would otherwise skip both modules. With
+    DP communication overlap that is a deadlock: ``overlap_param_gather`` issues each bucket's
+    parameter all-gather when a module first runs in the forward, and ``overlap_grad_reduce``
+    issues each bucket's gradient reduce-scatter once every parameter in it has a gradient, so a
+    rank that skipped the vision tower issues a different sequence of collectives than its
+    data-parallel peers (16-node 9B probe, job 2993513, 2026-11-19). Adding this term to the
+    embeddings makes every rank run the same modules in the same order, and gives every vision
+    parameter an exact zero gradient, so the training math is unchanged.
+
+    Args:
+        vision_tower: The MoonViT tower, called as ``vision_tower(pixel_values, grid_hws)``.
+        projector: The vision-to-LLM projector.
+        patch_size: Pixel side of one patch (MoonViT: 14).
+        merge_kernel_size: Patches merged per output token, ``(h, w)`` or one int for both sides;
+            the blank image is exactly one merged token.
+        dtype: Vision dtype for the blank pixels.
+        device: Device of the micro-batch.
+
+    Returns:
+        A zero scalar tensor connected to every vision-tower and projector parameter.
+    """
+    if isinstance(merge_kernel_size, int):
+        kh = kw = merge_kernel_size
+    else:
+        kh, kw = int(merge_kernel_size[0]), int(merge_kernel_size[1])
+    pixel_values = torch.zeros(kh * kw, 3, patch_size, patch_size, dtype=dtype, device=device)
+    grid_hws = torch.tensor([[kh, kw]], dtype=torch.long, device=device)
+    features = torch.cat(vision_tower(pixel_values, grid_hws), dim=0).flatten(1)
+    return projector(features).sum() * 0.0
+
+
 class EuroVLModel(MegatronModule):
     """EuroVL: MoonViT (HF) + MLP projector + EuroLLM (Megatron-Core GPT).
 
@@ -259,13 +301,13 @@ class EuroVLModel(MegatronModule):
             Tuple of (model_output, loss_mask) where loss_mask may be CP-sliced.
         """
         if self.pre_process:
-            if inputs_embeds is None:
-                inputs_embeds = self.language_model.embedding(
-                    input_ids=input_ids, position_ids=None
-                )  # [decoder_seq_len, b, h_language]
-
-                inputs_embeds = inputs_embeds.transpose(1, 0).contiguous()  # [b, decoder_seq_len, h_language]
-
+            # All vision encoding (images, video, or the blank image below) runs BEFORE the
+            # embedding lookup, so every micro-batch first touches the modules in the same order
+            # and in their registration order (vision tower, projector, language model). With DP
+            # param-gather overlap each bucket's all-gather is issued when its module first runs,
+            # so that order must not depend on what a micro-batch contains. Results are identical
+            # to scattering each feature set right after it is computed.
+            projected = None
             if pixel_values is not None and image_grid_thw is not None:
                 pixel_values = pixel_values.to(self._vision_dtype)
                 # MoonViT is 2D-only: drop the (unit) temporal dim -> [num_images, 2] (h, w).
@@ -273,16 +315,9 @@ class EuroVLModel(MegatronModule):
                 image_features = self.vision_tower(pixel_values, grid_hws)
                 # MoonViT returns List[Tensor[N_i, merge_k*merge_k, hidden]] — flatten merge dim.
                 all_image_features = torch.cat(image_features, dim=0).flatten(1)
-                projected = self.multi_modal_projector(all_image_features).to(inputs_embeds.dtype)
+                projected = self.multi_modal_projector(all_image_features)
 
-                special_image_mask = (
-                    (input_ids == self.config.image_token_id)
-                    .unsqueeze(-1)
-                    .expand_as(inputs_embeds)
-                    .to(inputs_embeds.device)
-                )
-                inputs_embeds = inputs_embeds.masked_scatter(special_image_mask, projected)
-
+            projected_videos = None
             if pixel_values_videos is not None and video_grid_thw is not None:
                 pixel_values_videos = pixel_values_videos.to(self._vision_dtype)
                 # video_grid_thw is [num_videos, (t, h, w)] with t = #frames. MoonViT is
@@ -297,15 +332,42 @@ class EuroVLModel(MegatronModule):
                     recompute_blocks=getattr(self.config, "video_pool_recompute_blocks", None),
                     frames_per_video=video_grid_thw[:, 0],
                 )
-                projected_videos = self.multi_modal_projector(all_video_features).to(inputs_embeds.dtype)
+                projected_videos = self.multi_modal_projector(all_video_features)
 
-                special_video_mask = (
-                    (input_ids == self.config.video_token_id)
-                    .unsqueeze(-1)
-                    .expand_as(inputs_embeds)
-                    .to(inputs_embeds.device)
+            # Text-only training micro-batch: keep the vision modules in the graph (see
+            # vision_participation_term). Not needed in eval, where training disables the DDP
+            # forward pre-hooks and no gradients flow. The optional video pool is NOT covered: a
+            # micro-batch without video skips it, so DP overlap is unsupported with a video pool.
+            zero_vision = None
+            if projected is None and projected_videos is None and self.training and torch.is_grad_enabled():
+                device = input_ids.device if input_ids is not None else inputs_embeds.device
+                zero_vision = vision_participation_term(
+                    self.vision_tower,
+                    self.multi_modal_projector,
+                    patch_size=int(self.config.vision_config.patch_size),
+                    merge_kernel_size=self.config.vision_config.merge_kernel_size,
+                    dtype=self._vision_dtype,
+                    device=device,
                 )
-                inputs_embeds = inputs_embeds.masked_scatter(special_video_mask, projected_videos)
+
+            if inputs_embeds is None:
+                inputs_embeds = self.language_model.embedding(
+                    input_ids=input_ids, position_ids=None
+                )  # [decoder_seq_len, b, h_language]
+
+                inputs_embeds = inputs_embeds.transpose(1, 0).contiguous()  # [b, decoder_seq_len, h_language]
+
+            if zero_vision is not None:
+                inputs_embeds = inputs_embeds + zero_vision.to(inputs_embeds.dtype)
+
+            for token_id, features in (
+                (self.config.image_token_id, projected),
+                (self.config.video_token_id, projected_videos),
+            ):
+                if features is None:
+                    continue
+                special_mask = (input_ids == token_id).unsqueeze(-1).expand_as(inputs_embeds).to(inputs_embeds.device)
+                inputs_embeds = inputs_embeds.masked_scatter(special_mask, features.to(inputs_embeds.dtype))
 
             inputs_embeds = inputs_embeds.transpose(0, 1).contiguous()
 
